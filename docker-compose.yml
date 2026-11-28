@@ -16,6 +16,7 @@ services:
       STORYBOARD_ALLOW_INSECURE_HTTP: "1"
       # 访问来源白名单（跨域校验用）。换了访问地址（比如加了 Cloudflare 域名）要同步改这里。
       STORYBOARD_PUBLIC_ORIGIN: http://10.0.0.8:5199
+      STORYBOARD_ALLOWED_ORIGINS: "http://10.0.0.8:5199,http://GMK-G3Plus:5199,http://localhost:5199"
     ports:
       - "5199:5199"
     volumes:
