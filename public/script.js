@@ -70,6 +70,13 @@ document.addEventListener('DOMContentLoaded', async () => {
         return;
     }
     const isShareMode = accessContext.mode === 'share';
+
+    // —— 移动查看模式（<= 768px）：只读、不抢编辑锁 ——
+    const MOBILE_VIEW_QUERY = '(max-width: 768px)';
+    const mobileViewMedia = typeof window.matchMedia === 'function'
+        ? window.matchMedia(MOBILE_VIEW_QUERY)
+        : null;
+    let isMobileView = Boolean(mobileViewMedia && mobileViewMedia.matches);
     const appUser = accessContext.user || null;
     const homeView = document.getElementById('home-view');
     const editorView = document.getElementById('editor-view');
@@ -98,6 +105,12 @@ document.addEventListener('DOMContentLoaded', async () => {
     const projectTotalDuration = document.getElementById('project-total-duration');
     const manageSharingBtn = document.getElementById('manage-sharing-btn');
     const editLockBanner = document.getElementById('edit-lock-banner');
+    const mobileProjectBar = document.querySelector('.mobile-project-bar');
+    const mobileBackToHomeBtn = document.getElementById('mobile-back-to-home-btn');
+    const mobileProjectTitle = document.getElementById('mobile-project-title');
+    const mobileSceneJumpBtn = document.getElementById('mobile-scene-jump-btn');
+    const mobileTotalDuration = document.getElementById('mobile-total-duration');
+    const mobileOpenRundownBtn = document.getElementById('mobile-open-rundown-btn');
     const appContainer = document.querySelector('.app-container');
     const projectHeader = document.querySelector('.project-header');
     const headerTextInputs = projectHeader ? projectHeader.querySelectorAll('.flex-1 .header-input') : [];
@@ -155,6 +168,57 @@ document.addEventListener('DOMContentLoaded', async () => {
     clipboardToast.setAttribute('aria-live', 'polite');
     clipboardToast.setAttribute('aria-atomic', 'true');
     document.body.appendChild(clipboardToast);
+
+    // —— 全屏大图灯箱（分镜页与 Rundown 页共用，只读/手机端点击图片触发） ——
+    const shotLightbox = document.createElement('div');
+    shotLightbox.id = 'shot-lightbox';
+    shotLightbox.className = 'shot-lightbox';
+    shotLightbox.setAttribute('aria-hidden', 'true');
+    shotLightbox.innerHTML = `
+        <div class="shot-lightbox-topbar">
+            <span class="shot-lightbox-shot-label"></span>
+            <span class="shot-lightbox-counter"></span>
+            <button type="button" class="shot-lightbox-close" aria-label="关闭大图">&times;</button>
+        </div>
+        <div class="shot-lightbox-stage">
+            <button type="button" class="shot-lightbox-nav prev" aria-label="上一张">&lsaquo;</button>
+            <img class="shot-lightbox-image" src="" alt="参考图大图">
+            <button type="button" class="shot-lightbox-nav next" aria-label="下一张">&rsaquo;</button>
+        </div>
+        <div class="shot-lightbox-infobar">
+            <div class="shot-lightbox-tags"></div>
+            <div class="shot-lightbox-text"></div>
+            <div class="shot-lightbox-text is-note"></div>
+        </div>
+    `;
+    document.body.appendChild(shotLightbox);
+    const lightboxLabel = shotLightbox.querySelector('.shot-lightbox-shot-label');
+    const lightboxCounter = shotLightbox.querySelector('.shot-lightbox-counter');
+    const lightboxImage = shotLightbox.querySelector('.shot-lightbox-image');
+    const lightboxTags = shotLightbox.querySelector('.shot-lightbox-tags');
+    const lightboxText = shotLightbox.querySelector('.shot-lightbox-text');
+    const lightboxNote = shotLightbox.querySelector('.shot-lightbox-text.is-note');
+    const lightboxPrevBtn = shotLightbox.querySelector('.shot-lightbox-nav.prev');
+    const lightboxNextBtn = shotLightbox.querySelector('.shot-lightbox-nav.next');
+    let lightboxItems = [];
+    let lightboxIndex = 0;
+
+    // —— 场次快速跳转底部抽屉（仅手机端） ——
+    const sceneSheetBackdrop = document.createElement('div');
+    sceneSheetBackdrop.id = 'mobile-scene-sheet';
+    sceneSheetBackdrop.className = 'mobile-scene-sheet-backdrop';
+    sceneSheetBackdrop.hidden = true;
+    sceneSheetBackdrop.innerHTML = `
+        <div class="mobile-scene-sheet" role="dialog" aria-modal="true" aria-label="场次快速跳转">
+            <div class="mobile-scene-sheet-header">
+                <h2>跳转到场次</h2>
+                <button type="button" class="mobile-scene-sheet-close" aria-label="关闭">&times;</button>
+            </div>
+            <div class="mobile-scene-sheet-list"></div>
+        </div>
+    `;
+    document.body.appendChild(sceneSheetBackdrop);
+    const sceneSheetList = sceneSheetBackdrop.querySelector('.mobile-scene-sheet-list');
 
     let projectsCache = [];
     let currentProjectId = null;
@@ -234,6 +298,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         onUndo: () => performUndo(),
         onRedo: () => performRedo(),
         onCommitInput: () => sealHistoryInput(),
+        onPreviewImages: (items, startIndex) => openShotLightbox(items, startIndex),
         onChange: (nextRundown, meta = {}) => {
             currentRundown = nextRundown;
             recordHistoryCheckpoint(meta.label || '修改拍摄计划', {
@@ -390,7 +455,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 
     function applyEditorAccess() {
-        const canEdit = Boolean(currentCapabilities.canEdit && editLeaseToken && !saveConflictActive);
+        // 手机查看模式强制只读：不依赖锁状态，不弹键盘、不触发上传
+        const canEdit = Boolean(!isMobileView && currentCapabilities.canEdit && editLeaseToken && !saveConflictActive);
         editorReadOnly = !canEdit;
         if (editorReadOnly && isMultiSelectMode) {
             setMultiSelectMode(false);
@@ -419,6 +485,302 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (manageSharingBtn) manageSharingBtn.classList.toggle('hidden', !currentCapabilities.canManageMembers);
         updateHistoryButtons();
     }
+
+    // =========================================================
+    // 移动查看模式（<= 768px）辅助逻辑
+    // =========================================================
+
+    function applyMobileViewClass() {
+        document.documentElement.classList.toggle('is-mobile-view', isMobileView);
+    }
+
+    function syncMobileSceneJump() {
+        if (!mobileSceneJumpBtn) return;
+        const segments = getSceneSegments();
+        if (segments.length === 0) {
+            mobileSceneJumpBtn.hidden = true;
+            return;
+        }
+        // 仅有一个默认场次且无自定义场名时隐藏该胶囊
+        if (segments.length === 1) {
+            const single = segments[0];
+            const hasCustomName = Boolean(
+                single.divider
+                && normalizeSceneDividerLabel(single.divider.querySelector('.scene-divider-label-text')?.textContent || '')
+            );
+            if (!hasCustomName) {
+                mobileSceneJumpBtn.hidden = true;
+                return;
+            }
+        }
+        const activeLabel = sceneInput?.value || getSceneSegmentDisplayLabel(segments[0]);
+        mobileSceneJumpBtn.hidden = false;
+        mobileSceneJumpBtn.dataset.jumpable = segments.length >= 2 ? 'true' : 'false';
+        if (mobileSceneJumpBtn.textContent !== activeLabel) {
+            mobileSceneJumpBtn.textContent = activeLabel;
+        }
+    }
+
+    function syncMobileProjectBar() {
+        if (!mobileProjectBar) return;
+        if (mobileProjectTitle) {
+            const name = (projectInput ? projectInput.value : '').trim();
+            mobileProjectTitle.textContent = name || '未命名项目';
+        }
+        if (mobileTotalDuration && projectTotalDuration) {
+            const match = /总时长\s+(.+)$/.exec(projectTotalDuration.textContent || '');
+            mobileTotalDuration.textContent = match ? match[1] : '0s';
+            mobileTotalDuration.hidden = false;
+        }
+        syncMobileSceneJump();
+    }
+
+    function buildSceneSheetItems(segments) {
+        sceneSheetList.innerHTML = '';
+        const currentSegment = resolveCurrentSceneSegment(segments);
+        segments.forEach((segment) => {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'mobile-scene-sheet-item';
+            if (currentSegment && segment.index === currentSegment.index) {
+                button.classList.add('is-current');
+            }
+            const label = document.createElement('span');
+            label.className = 'mobile-scene-sheet-label';
+            label.textContent = getSceneSegmentDisplayLabel(segment);
+            const count = document.createElement('span');
+            count.className = 'mobile-scene-sheet-count';
+            count.textContent = `${segment.cards.length} 镜`;
+            button.append(label, count);
+            button.addEventListener('click', () => {
+                if (segment.divider && segment.divider.dataset.collapsed === 'true') {
+                    applySceneDividerCollapsedState(segment.divider, false, false);
+                }
+                const target = getSceneSegmentStartElement(segment);
+                closeMobileSceneSheet();
+                requestAnimationFrame(() => {
+                    target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                });
+            });
+            sceneSheetList.appendChild(button);
+        });
+    }
+
+    function openMobileSceneSheet() {
+        if (!isMobileView) return;
+        const segments = getSceneSegments();
+        if (segments.length === 0) return;
+        buildSceneSheetItems(segments);
+        sceneSheetBackdrop.hidden = false;
+        document.body.style.overflow = 'hidden';
+    }
+
+    function closeMobileSceneSheet() {
+        if (sceneSheetBackdrop.hidden) return;
+        sceneSheetBackdrop.hidden = true;
+        if (!shotLightbox.classList.contains('is-open')) {
+            document.body.style.overflow = '';
+        }
+    }
+
+    sceneSheetBackdrop.addEventListener('click', (event) => {
+        if (event.target === sceneSheetBackdrop) closeMobileSceneSheet();
+    });
+    sceneSheetBackdrop.querySelector('.mobile-scene-sheet-close')?.addEventListener('click', closeMobileSceneSheet);
+
+    // =========================================================
+    // 全屏大图灯箱
+    // =========================================================
+
+    function buildLightboxItemFromCard(card, sceneLabel = '') {
+        const shotNumber = card.querySelector('.shot-index')?.textContent?.trim() || '';
+        const timeInput = card.querySelector('.shot-time-input');
+        const duration = (timeInput?.value || '').trim();
+        const sizeSelect = card.querySelector('.shot-size-select');
+        const moveSelect = card.querySelector('.camera-movement-select');
+        const checkedRadio = card.querySelector('.shot-camera-move input[type="radio"]:checked');
+        const tags = [];
+        if (sceneLabel) tags.push(sceneLabel);
+        if (checkedRadio?.value) tags.push(toChineseMoveLabel(checkedRadio.value));
+        if (sizeSelect?.value) tags.push(sizeSelect.value);
+        if (moveSelect?.value) tags.push(moveSelect.value);
+        if (card.querySelector('.vfx-checkbox input[type="checkbox"]')?.checked) tags.push('VFX');
+        if (duration) tags.push(`${duration}s`);
+        const actionField = card.querySelector('.text-action');
+        const dialogueField = card.querySelector('.text-dialogue');
+        return {
+            src: card.querySelector('.shot-image-preview')?.src || '',
+            shotNumber,
+            tags,
+            action: getEditablePlainText(actionField).trim(),
+            note: getEditablePlainText(dialogueField).trim()
+        };
+    }
+
+    function collectEditorLightboxItems() {
+        // 用场次分段计算每张卡真实所属场次，而不是当前视口的 sceneInput
+        const segments = getSceneSegments();
+        const items = [];
+        storyboardGrid.querySelectorAll('.shot-card').forEach((card) => {
+            const preview = card.querySelector('.shot-image-preview');
+            if (!preview || preview.style.display === 'none' || !preview.src) return;
+            const sceneIndex = getSceneIndexForCard(card, segments);
+            const sceneLabel = sceneIndex >= 0 ? getSceneSegmentDisplayLabel(segments[sceneIndex]) : '';
+            items.push({ ...buildLightboxItemFromCard(card, sceneLabel), src: preview.src, card });
+        });
+        return items;
+    }
+
+    function renderShotLightbox() {
+        const item = lightboxItems[lightboxIndex];
+        if (!item) return;
+        if (lightboxImage.src !== item.src) lightboxImage.src = item.src;
+        lightboxLabel.textContent = item.shotNumber ? `SHOT #${item.shotNumber}` : '参考图';
+        lightboxCounter.textContent = lightboxItems.length > 1
+            ? `${lightboxIndex + 1} / ${lightboxItems.length}`
+            : '';
+        lightboxTags.innerHTML = '';
+        (item.tags || []).forEach((tag) => {
+            const tagEl = document.createElement('span');
+            tagEl.className = 'shot-lightbox-tag';
+            tagEl.textContent = tag;
+            lightboxTags.appendChild(tagEl);
+        });
+        lightboxText.textContent = item.action || '';
+        lightboxText.style.display = item.action ? '' : 'none';
+        lightboxNote.textContent = item.note || '';
+        lightboxNote.style.display = item.note ? '' : 'none';
+        lightboxPrevBtn.disabled = lightboxIndex <= 0;
+        lightboxNextBtn.disabled = lightboxIndex >= lightboxItems.length - 1;
+        shotLightbox.classList.remove('is-clean');
+    }
+
+    function openShotLightbox(items, startIndex = 0) {
+        if (!Array.isArray(items) || items.length === 0) return;
+        lightboxItems = items;
+        lightboxIndex = Math.min(Math.max(Number(startIndex) || 0, 0), items.length - 1);
+        renderShotLightbox();
+        shotLightbox.classList.add('is-open');
+        shotLightbox.setAttribute('aria-hidden', 'false');
+        document.body.style.overflow = 'hidden';
+    }
+
+    function closeShotLightbox() {
+        if (!shotLightbox.classList.contains('is-open')) return;
+        shotLightbox.classList.remove('is-open');
+        shotLightbox.classList.remove('is-clean');
+        shotLightbox.setAttribute('aria-hidden', 'true');
+        lightboxImage.src = '';
+        lightboxItems = [];
+        if (sceneSheetBackdrop.hidden) {
+            document.body.style.overflow = '';
+        }
+    }
+
+    function stepShotLightbox(delta) {
+        const nextIndex = lightboxIndex + delta;
+        if (nextIndex < 0 || nextIndex >= lightboxItems.length) return;
+        lightboxIndex = nextIndex;
+        renderShotLightbox();
+    }
+
+    shotLightbox.querySelector('.shot-lightbox-close')?.addEventListener('click', closeShotLightbox);
+    lightboxPrevBtn.addEventListener('click', () => stepShotLightbox(-1));
+    lightboxNextBtn.addEventListener('click', () => stepShotLightbox(1));
+    lightboxImage.addEventListener('click', () => {
+        shotLightbox.classList.toggle('is-clean');
+    });
+
+    let lightboxTouchStart = null;
+    shotLightbox.addEventListener('touchstart', (event) => {
+        if (event.touches.length !== 1) return;
+        const touch = event.touches[0];
+        lightboxTouchStart = { x: touch.clientX, y: touch.clientY };
+    }, { passive: true });
+    shotLightbox.addEventListener('touchend', (event) => {
+        if (!lightboxTouchStart || event.changedTouches.length !== 1) return;
+        const touch = event.changedTouches[0];
+        const dx = touch.clientX - lightboxTouchStart.x;
+        const dy = touch.clientY - lightboxTouchStart.y;
+        lightboxTouchStart = null;
+        if (Math.abs(dx) >= 42 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+            stepShotLightbox(dx < 0 ? 1 : -1);
+        }
+    }, { passive: true });
+
+    // =========================================================
+    // 移动端顶栏按钮 & 断点切换
+    // =========================================================
+
+    mobileBackToHomeBtn?.addEventListener('click', () => {
+        if (isShareMode) return;
+        navigateToHome().catch((error) => {
+            console.error('Navigate home failed:', error);
+            alert('返回主页失败，请稍后重试。');
+        });
+    });
+
+    mobileOpenRundownBtn?.addEventListener('click', () => {
+        openRundownView().catch((error) => {
+            console.error('Open rundown failed:', error);
+            window.alert(error.message || '打开 Rundown 失败。');
+        });
+    });
+
+    mobileSceneJumpBtn?.addEventListener('click', () => {
+        if (mobileSceneJumpBtn.dataset.jumpable !== 'true') return;
+        openMobileSceneSheet();
+    });
+
+    async function handleMobileViewChange() {
+        const wasMobileView = isMobileView;
+        isMobileView = Boolean(mobileViewMedia && mobileViewMedia.matches);
+        if (wasMobileView === isMobileView) return;
+        applyMobileViewClass();
+        setMultiSelectMode(false);
+        closeAllColorPalettes();
+        hideTextColorPalette();
+        addDropdownMenu.classList.remove('show');
+        exportDropdownMenu.classList.remove('show');
+        exportDropdownToggle.setAttribute('aria-expanded', 'false');
+
+        if (isMobileView) {
+            // 切入手机态：先把未保存内容落库，再释放编辑锁，避免手机端占锁
+            if (currentProjectId && editLeaseToken && !isShareMode) {
+                try {
+                    await flushPendingSave();
+                } catch (error) {
+                    console.warn('Flush save before mobile switch failed:', error);
+                }
+                await releaseCurrentLock();
+            }
+        } else if (currentProjectId
+            && currentCapabilities.canEdit
+            && !editLeaseToken
+            && !isShareMode
+            && !saveConflictActive) {
+            // 拉宽切回桌面态：自动补回编辑锁
+            await acquireCurrentProjectLock(false);
+        }
+
+        applyEditorAccess();
+        scheduleSyncProjectHeaderWidth(true);
+        scheduleSyncSceneHeaderInputByViewport();
+        scheduleSyncShotGroupFrames();
+        syncMobileProjectBar();
+    }
+
+    if (mobileViewMedia) {
+        const addMediaListener = (handler) => {
+            if (typeof mobileViewMedia.addEventListener === 'function') {
+                mobileViewMedia.addEventListener('change', handler);
+            } else if (typeof mobileViewMedia.addListener === 'function') {
+                mobileViewMedia.addListener(handler);
+            }
+        };
+        addMediaListener(() => { void handleMobileViewChange(); });
+    }
+    applyMobileViewClass();
 
     function stopLockHeartbeat() {
         if (editLockHeartbeatTimer) clearInterval(editLockHeartbeatTimer);
@@ -622,6 +984,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         scheduleSyncProjectHeaderWidth(true);
         scheduleSyncSceneHeaderInputByViewport();
         scheduleSyncShotGroupFrames();
+        syncMobileProjectBar();
         updateHistoryButtons();
     }
 
@@ -746,7 +1109,8 @@ document.addEventListener('DOMContentLoaded', async () => {
             const gridGap = Number.parseFloat(gridComputedStyle.columnGap) || 20;
             const shotCardWidth = Number.parseFloat(rootComputedStyle.getPropertyValue('--shot-card-width')) || 285;
             const maxColumnsByWidth = Math.max(1, Math.floor((availableWidth + gridGap) / (shotCardWidth + gridGap)));
-            const targetColumns = Math.max(1, Math.min(targetSceneCards, maxColumnsByWidth));
+            // 手机端强制单列铺满，不做多列/居中排版
+            const targetColumns = isMobileView ? 1 : Math.max(1, Math.min(targetSceneCards, maxColumnsByWidth));
             perfMeta.targetColumns = targetColumns;
             storyboardGrid.style.setProperty('--grid-columns', String(targetColumns));
 
@@ -1135,6 +1499,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (sceneInput.value !== nextLabel) {
             sceneInput.value = nextLabel;
         }
+        syncMobileSceneJump();
     }
 
     function scheduleSyncSceneHeaderInputByViewport() {
@@ -1315,6 +1680,28 @@ document.addEventListener('DOMContentLoaded', async () => {
             body.classList.add('shot-group-frame-body');
             body.classList.toggle('is-hovered', isHovered);
             body.dataset.shotUnitId = shotUnitId;
+
+            if (isMobileView) {
+                // 手机单列：整组垂直合并成一个外框，斜线背景自然填满卡片间隙；
+                // 不绘制左右伸出的斜线带，避免窄屏横向溢出
+                const firstRow = rows[0];
+                const lastRow = rows[rows.length - 1];
+                const left = Math.min(...rows.map((row) => row.left));
+                const right = Math.max(...rows.map((row) => row.right));
+                firstRow.cards[0].classList.add('is-group-edge-start');
+                const lastRowCards = lastRow.cards;
+                lastRowCards[lastRowCards.length - 1].classList.add('is-group-edge-end');
+                const frame = document.createElement('div');
+                frame.classList.add('shot-group-frame-seg');
+                frame.dataset.shotUnitId = shotUnitId;
+                frame.style.left = `${left - SHOT_GROUP_FRAME_BORDER_WIDTH}px`;
+                frame.style.top = `${firstRow.top - SHOT_GROUP_FRAME_BORDER_WIDTH}px`;
+                frame.style.width = `${right - left + SHOT_GROUP_FRAME_BORDER_WIDTH * 2}px`;
+                frame.style.height = `${lastRow.bottom - firstRow.top + SHOT_GROUP_FRAME_BORDER_WIDTH * 2}px`;
+                body.appendChild(frame);
+                layer.appendChild(body);
+                return;
+            }
 
             rows.forEach((row) => {
                 // 每段首尾卡片的圆角比外框外沿小一个描边宽度，正好贴住边框内沿
@@ -1637,6 +2024,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                     radio.checked = true;
                 }
             });
+            // 同步卡片显示状态，保持手机端 .radio-label.is-selected 一致
+            syncShotCardDisplayState(other);
         });
     }
 
@@ -2001,6 +2390,30 @@ document.addEventListener('DOMContentLoaded', async () => {
         const formattedTotal = formatShotDurationNumber(totalSeconds);
         projectTotalDuration.textContent = `总时长 ${formattedTotal}s`;
         projectTotalDuration.setAttribute('aria-label', `全片总时长 ${formattedTotal} 秒`);
+        syncMobileProjectBar();
+    }
+
+    // 手机端卡片信息极简化：为每张卡同步「有无内容」状态与已选支撑方式标记
+    function syncShotCardDisplayState(card) {
+        if (!card || !card.classList?.contains('shot-card')) {
+            return;
+        }
+        const shotTimeInput = card.querySelector('.shot-time-input');
+        const vfxCheckbox = card.querySelector('.vfx-checkbox input[type="checkbox"]');
+        const shotSizeSelect = card.querySelector('.shot-size-select');
+        const cameraMovementSelect = card.querySelector('.camera-movement-select');
+        const actionField = card.querySelector('.text-action');
+        const dialogueField = card.querySelector('.text-dialogue');
+        card.dataset.hasTime = String(Boolean((shotTimeInput?.value || '').trim()));
+        card.dataset.hasVfx = String(Boolean(vfxCheckbox?.checked));
+        card.dataset.hasSize = String(Boolean(shotSizeSelect?.value));
+        card.dataset.hasMovement = String(Boolean(cameraMovementSelect?.value));
+        card.dataset.hasAction = String(Boolean(getEditablePlainText(actionField).trim()));
+        card.dataset.hasDialogue = String(Boolean(getEditablePlainText(dialogueField).trim()));
+        card.querySelectorAll('.shot-camera-move .radio-label').forEach((label) => {
+            const radio = label.querySelector('input[type="radio"]');
+            label.classList.toggle('is-selected', Boolean(radio?.checked));
+        });
     }
 
     function shouldConfirmShotDeletion(cards) {
@@ -2487,6 +2900,14 @@ document.addEventListener('DOMContentLoaded', async () => {
 
         toggleBtn.addEventListener('click', (event) => {
             event.stopPropagation();
+            const nextCollapsed = divider.dataset.collapsed !== 'true';
+            applySceneDividerCollapsedState(divider, nextCollapsed, true);
+        });
+
+        // 手机查看模式：点整条分割线也能折叠/展开该场，方便单手操作
+        divider.addEventListener('click', (event) => {
+            if (!isMobileView) return;
+            if (event.target.closest('.scene-divider-toggle-btn, .scene-divider-delete-btn')) return;
             const nextCollapsed = divider.dataset.collapsed !== 'true';
             applySceneDividerCollapsedState(divider, nextCollapsed, true);
         });
@@ -4311,10 +4732,29 @@ document.addEventListener('DOMContentLoaded', async () => {
                 title.addEventListener('click', (event) => {
                     event.preventDefault();
                     event.stopPropagation();
+                    if (isMobileView) {
+                        // 手机端禁止行内改名：点标题直接打开项目
+                        openProject(project.id).catch((error) => {
+                            console.error('Open project failed:', error);
+                            alert('打开项目失败。');
+                        });
+                        return;
+                    }
                     startInlineProjectRename(project, title);
                 });
             } else {
                 title.classList.add('is-readonly');
+                if (isMobileView) {
+                    // 手机端只读项目同样点标题直接打开
+                    title.addEventListener('click', (event) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        openProject(project.id).catch((error) => {
+                            console.error('Open project failed:', error);
+                            alert('打开项目失败。');
+                        });
+                    });
+                }
             }
 
             if (deleteBtn) {
@@ -4575,8 +5015,11 @@ document.addEventListener('DOMContentLoaded', async () => {
         applyProjectToEditor(project);
         switchToEditor({ syncHistory, replaceHistory });
         await startProjectPresence();
-        if (project.capabilities?.canEdit) {
+        if (project.capabilities?.canEdit && !isMobileView) {
             await acquireCurrentProjectLock(false);
+        } else if (isMobileView) {
+            // 手机查看模式：不申请编辑锁，避免顶掉桌面端/协作者；横幅也不展示
+            applyEditorAccess();
         } else {
             setLockBanner(project.accessRole === 'anonymous' ? '匿名只读分享' : '你对该项目拥有只读权限。');
             applyEditorAccess();
@@ -4697,6 +5140,15 @@ document.addEventListener('DOMContentLoaded', async () => {
         preview.addEventListener('dragstart', (e) => e.preventDefault());
 
         imageContainer.addEventListener('click', () => {
+            if (editorReadOnly) {
+                // 只读 / 手机查看模式：禁止弹出上传，改为打开全屏灯箱
+                if (preview.style.display !== 'none' && preview.src) {
+                    const items = collectEditorLightboxItems();
+                    const index = items.findIndex((item) => item.card === card);
+                    openShotLightbox(items, Math.max(index, 0));
+                }
+                return;
+            }
             fileInput.click();
         });
 
@@ -4754,11 +5206,13 @@ document.addEventListener('DOMContentLoaded', async () => {
                 cleanupEditableFieldMarkup(field);
                 autoResizeTextarea(field);
                 hideTextColorPalette();
+                syncShotCardDisplayState(card);
                 commitEditorChange(textLabel, { mergeKey: textMergeKey, immediate: false });
             });
             field.addEventListener('blur', () => {
                 cleanupEditableFieldMarkup(field);
                 autoResizeTextarea(field);
+                syncShotCardDisplayState(card);
                 sealHistoryInput();
             });
             field.addEventListener('mousedown', () => {
@@ -4840,7 +5294,10 @@ document.addEventListener('DOMContentLoaded', async () => {
         });
 
         if (vfxCheckbox) {
-            vfxCheckbox.addEventListener('change', () => commitEditorChange('切换 VFX'));
+            vfxCheckbox.addEventListener('change', () => {
+                syncShotCardDisplayState(card);
+                commitEditorChange('切换 VFX');
+            });
         }
         const syncShotTimeInputSizer = () => {
             if (!shotTimeInput || !shotTimeInputSizer) {
@@ -4860,6 +5317,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 }
                 syncShotTimeInputSizer();
                 updateTotalDuration();
+                syncShotCardDisplayState(card);
                 commitEditorChange('修改镜头时长', { mergeKey: shotTimeMergeKey, immediate: false });
             });
             shotTimeInput.addEventListener('blur', () => {
@@ -4880,12 +5338,19 @@ document.addEventListener('DOMContentLoaded', async () => {
             shotTimeIncrement.addEventListener('click', () => stepShotDuration(0.1));
         }
         if (shotSizeSelect) {
-            shotSizeSelect.addEventListener('change', () => commitEditorChange('更改景别'));
+            shotSizeSelect.addEventListener('change', () => {
+                syncShotCardDisplayState(card);
+                commitEditorChange('更改景别');
+            });
         }
         if (cameraMovementSelect) {
-            cameraMovementSelect.addEventListener('change', () => commitEditorChange('更改运镜'));
+            cameraMovementSelect.addEventListener('change', () => {
+                syncShotCardDisplayState(card);
+                commitEditorChange('更改运镜');
+            });
         }
         radios.forEach((radio) => radio.addEventListener('change', () => {
+            syncShotCardDisplayState(card);
             syncShotGroupCameraMove(card);
             commitEditorChange('更改拍摄设备');
         }));
@@ -4988,6 +5453,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
 
         syncShotTimeInputSizer();
+        syncShotCardDisplayState(card);
 
         if (beforeNode && beforeNode.parentElement === storyboardGrid) {
             storyboardGrid.insertBefore(clone, beforeNode);
@@ -5135,6 +5601,29 @@ document.addEventListener('DOMContentLoaded', async () => {
             return;
         }
 
+        if (shotLightbox.classList.contains('is-open')) {
+            if (event.key === 'Escape') {
+                event.preventDefault();
+                closeShotLightbox();
+                return;
+            }
+            if (event.key === 'ArrowLeft') {
+                event.preventDefault();
+                stepShotLightbox(-1);
+                return;
+            }
+            if (event.key === 'ArrowRight') {
+                event.preventDefault();
+                stepShotLightbox(1);
+                return;
+            }
+        }
+        if (event.key === 'Escape' && !sceneSheetBackdrop.hidden) {
+            event.preventDefault();
+            closeMobileSceneSheet();
+            return;
+        }
+
         if (isCopyShortcut(event) && getActiveHoveredImageUploadContext()) {
             if (hasActiveEditableSelection()) {
                 return;
@@ -5240,6 +5729,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
 
     if (isShareMode) backToHomeBtn.classList.add('hidden');
+    if (isShareMode) mobileBackToHomeBtn?.classList.add('hidden');
     manageSharingBtn?.addEventListener('click', () => {
         if (currentProject && currentCapabilities.canManageMembers) openSharingDialog(currentProject);
     });

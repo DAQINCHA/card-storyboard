@@ -258,7 +258,8 @@ export function createRundownController({
     onChange,
     onUndo,
     onRedo,
-    onCommitInput
+    onCommitInput,
+    onPreviewImages
 }) {
     const elements = {
         title: view.querySelector('#rundown-project-title'),
@@ -481,12 +482,87 @@ export function createRundownController({
         </tr>`;
     }
 
+    function mobileTimeHtml(item) {
+        const start = String(item.startTime || '');
+        const end = String(item.endTime || '');
+        if (!start && !end) return '';
+        const duration = durationLabel(start, end);
+        return `<span class="rundown-mobile-time">${escapeHtml(`${start || '--:--'} – ${end || '--:--'}`)}${duration ? `<small>${escapeHtml(duration)}</small>` : ''}</span>`;
+    }
+
+    function mobileUnitParamsHtml(unit) {
+        const parts = [];
+        if (unit.scene) parts.push(`场次 <strong>${escapeHtml(unit.scene)}</strong>`);
+        const supports = unique(unit.supports).join(' / ');
+        if (supports) parts.push(`支撑 <strong>${escapeHtml(supports)}</strong>`);
+        const sizes = unique(unit.shotSizes).join(' / ');
+        if (sizes) parts.push(`景别 <strong>${escapeHtml(sizes)}</strong>`);
+        const movements = unique(unit.cameraMovements).join(' / ');
+        if (movements) parts.push(`运镜 <strong>${escapeHtml(movements)}</strong>`);
+        if (unit.vfx) parts.push('<strong>VFX</strong>');
+        return parts.length ? `<div class="rundown-mobile-params">${parts.map((part) => `<span>${part}</span>`).join('')}</div>` : '';
+    }
+
+    function mobileEventCardHtml(item) {
+        const title = String(item.title || '').trim();
+        return `<article class="rundown-mobile-event-card">
+            ${mobileTimeHtml(item)}
+            ${title ? `<span class="rundown-mobile-event-title">${escapeHtml(title)}</span>` : ''}
+        </article>`;
+    }
+
+    function mobileShotCardHtml(item, unit) {
+        if (!unit) {
+            return `<article class="rundown-mobile-missing">${mobileTimeHtml(item)}关联镜头已不存在</article>`;
+        }
+        const images = unit.images.slice(0, 3);
+        const thumbs = images.length
+            ? `<div class="rundown-mobile-thumbs${images.length > 1 ? ' has-multiple' : ''}">${images.map((src, index) => `<img class="rundown-mobile-thumb" src="${escapeHtml(src)}" alt="SHOT #${unit.number} 参考图" data-image-index="${index}" loading="lazy">`).join('')}</div>`
+            : '';
+        const actionHtml = unit.actionEntries.length > 0 ? `<div class="rundown-mobile-text">${unitCardColumnHtml(unit, 'action')}</div>` : '';
+        const noteHtml = unit.noteEntries.length > 0 ? `<div class="rundown-mobile-text is-note">${unitCardColumnHtml(unit, 'note')}</div>` : '';
+        return `<article class="rundown-mobile-shot-card" data-shot-number="${escapeHtml(unit.number)}">
+            <div class="rundown-mobile-top">
+                ${mobileTimeHtml(item) || '<span class="rundown-mobile-time"></span>'}
+                <span class="rundown-mobile-shot-label">${colorSwatches(unit.colors)}SHOT #${unit.number}</span>
+            </div>
+            ${thumbs}
+            ${mobileUnitParamsHtml(unit)}
+            ${actionHtml}
+            ${noteHtml}
+        </article>`;
+    }
+
+    function renderMobileDayNav(days) {
+        elements.days.querySelectorAll(':scope > .rundown-mobile-day-nav').forEach((nav) => nav.remove());
+        if (days.length < 2) return;
+        const nav = document.createElement('div');
+        nav.className = 'rundown-mobile-day-nav';
+        days.forEach((day, dayIndex) => {
+            const chip = document.createElement('button');
+            chip.type = 'button';
+            chip.className = 'rundown-mobile-day-chip';
+            chip.textContent = `DAY ${dayIndex + 1} · ${day.date || '--'}`;
+            chip.addEventListener('click', () => {
+                elements.days.querySelector(`.rundown-day-card[data-day-id="${CSS.escape(day.id)}"]`)
+                    ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            });
+            nav.appendChild(chip);
+        });
+        elements.days.prepend(nav);
+    }
+
     function renderDays() {
         const days = sortedDays();
         elements.empty.classList.toggle('hidden', days.length > 0);
         elements.days.innerHTML = days.map((day, dayIndex) => {
             const overlaps = overlapItemIds(day);
             const items = Array.isArray(day.items) ? day.items : [];
+            const mobileListItems = items.map((item) => (
+                item.type === 'event'
+                    ? mobileEventCardHtml(item)
+                    : mobileShotCardHtml(item, shotUnitsById.get(item.shotUnitId))
+            )).join('');
             return `<section class="rundown-day-card" data-day-id="${escapeHtml(day.id)}">
                 <header class="rundown-day-header">
                     <div><span>DAY ${dayIndex + 1}</span><input class="rundown-day-date" type="date" value="${escapeHtml(day.date || '')}" ${readOnly ? 'disabled' : ''}></div>
@@ -496,6 +572,11 @@ export function createRundownController({
                         <button data-action="delete-day" class="rundown-text-button danger" type="button" ${readOnly ? 'disabled' : ''}>删除拍摄日</button>
                     </div>
                 </header>
+                <div class="rundown-day-header-mobile">
+                    <span class="rundown-mobile-day-label">DAY ${dayIndex + 1}</span>
+                    <span class="rundown-mobile-day-meta">${escapeHtml(day.date || '未设置日期')} · ${items.length} 项</span>
+                </div>
+                <div class="rundown-mobile-list">${mobileListItems || '<p class="rundown-mobile-empty">本日暂无安排</p>'}</div>
                 <div class="rundown-table-wrap" data-day-dropzone="${escapeHtml(day.id)}">
                     <table class="rundown-table">
                         <thead><tr><th>顺序</th><th>时间</th><th>画面</th><th>镜头参数</th><th>场次</th><th>画面内容</th><th>备注</th><th></th></tr></thead>
@@ -506,6 +587,7 @@ export function createRundownController({
                 </div>
             </section>`;
         }).join('');
+        renderMobileDayNav(days);
     }
 
     function render() {
@@ -830,6 +912,28 @@ export function createRundownController({
         activeDrag = null;
     });
     elements.days.addEventListener('click', (event) => {
+        const thumb = event.target.closest('.rundown-mobile-thumb');
+        if (thumb && typeof onPreviewImages === 'function') {
+            // 收集整个日程的全部缩略图，灯箱内可连续滑看；每张缩略图按其所属卡片生成信息
+            const allThumbs = Array.from(elements.days.querySelectorAll('.rundown-mobile-thumb'));
+            const items = allThumbs.map((image) => {
+                const card = image.closest('.rundown-mobile-shot-card');
+                const tags = card
+                    ? Array.from(card.querySelectorAll('.rundown-mobile-params span'))
+                        .map((element) => element.textContent.trim())
+                        .filter(Boolean)
+                    : [];
+                return {
+                    src: image.getAttribute('src') || '',
+                    shotNumber: card?.dataset.shotNumber || '',
+                    tags,
+                    action: card?.querySelector('.rundown-mobile-text:not(.is-note)')?.textContent.trim() || '',
+                    note: card?.querySelector('.rundown-mobile-text.is-note')?.textContent.trim() || ''
+                };
+            });
+            onPreviewImages(items, Math.max(allThumbs.indexOf(thumb), 0));
+            return;
+        }
         const action = event.target.closest('[data-action]')?.dataset.action;
         if (!action || readOnly) return;
         const dayElement = event.target.closest('[data-day-id]');
