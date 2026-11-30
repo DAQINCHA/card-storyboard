@@ -4467,7 +4467,8 @@ body.is-sorting {
 .mobile-project-bar,
 .rundown-mobile-day-nav,
 .rundown-day-header-mobile,
-.rundown-mobile-list {
+.rundown-mobile-list,
+.shot-mobile-params {
     display: none;
 }
 
@@ -4760,8 +4761,6 @@ html.is-mobile-view .edit-lock-banner {
         gap: 0.55rem 0.75rem;
         padding: 0.55rem 0.8rem;
         margin-bottom: 0.9rem;
-        border-radius: 10px;
-        box-shadow: 2px 2px 0 rgba(15, 23, 42, 0.08);
         flex-wrap: nowrap;
     }
 
@@ -4811,13 +4810,13 @@ html.is-mobile-view .edit-lock-banner {
 
     .project-card-cover {
         padding: 0.42rem;
-        border-radius: 12px;
-        box-shadow: 3px 3px 0 rgba(15, 23, 42, 0.14);
+        border-radius: 4px;
+        box-shadow: 3px 3px 0 var(--shot-card-shadow-color);
     }
 
     .project-card-cover-wrap:hover .project-card-cover {
         transform: none;
-        box-shadow: 3px 3px 0 rgba(15, 23, 42, 0.14);
+        box-shadow: 3px 3px 0 var(--shot-card-shadow-color);
     }
 
     .project-card-cover-inner,
@@ -4842,17 +4841,26 @@ html.is-mobile-view .edit-lock-banner {
         padding: 0.65rem 0.7rem calc(1.5rem + env(safe-area-inset-bottom));
     }
 
+    /* 顶栏统一纸面编辑风：圆角 var(--radius-lg)，硬阴影收轻 */
+    .home-header,
+    .project-header,
+    .rundown-topbar {
+        border-radius: var(--radius-lg);
+        box-shadow: 3px 3px 0 color-mix(in srgb, var(--text-main) 45%, transparent);
+    }
+
     .project-header {
         top: 0;
         gap: 0;
         min-height: 54px;
         padding: 0.4rem 0.55rem;
         margin-bottom: 0.9rem;
-        border-radius: 10px;
     }
 
-    .project-header::before {
-        display: none;
+    /* 彻底隐藏左侧权限彩条（含 data-access-role 变体），不再压住返回键 */
+    .project-header::before,
+    .project-header[data-access-role]::before {
+        display: none !important;
     }
 
     .project-header > :not(.mobile-project-bar) {
@@ -4871,9 +4879,9 @@ html.is-mobile-view .edit-lock-banner {
         flex: 0 0 auto;
         width: 36px;
         height: 36px;
-        border: 1px solid var(--border-color);
-        border-radius: 10px;
-        background: var(--bg-color);
+        border: 1px solid var(--text-main);
+        border-radius: var(--radius-md);
+        background: var(--home-action-green);
         color: var(--text-main);
         display: inline-flex;
         align-items: center;
@@ -4959,7 +4967,7 @@ html.is-mobile-view .edit-lock-banner {
         height: 36px;
         padding: 0 0.7rem;
         border: 1px solid var(--text-main);
-        border-radius: 999px;
+        border-radius: var(--radius-md);
         background: var(--card-bg);
         color: var(--text-main);
         font-size: 0.78rem;
@@ -5083,6 +5091,19 @@ html.is-mobile-view .edit-lock-banner {
         color: inherit;
     }
 
+    /* iOS Safari：只读态 disabled 输入框默认降透明度导致时长发灰 */
+    .shot-time-input:disabled {
+        opacity: 1;
+        -webkit-text-fill-color: currentColor;
+        color: inherit;
+    }
+
+    /* 清掉基线微调，保证 SHOT #N / 时长 / VFX 基线对齐 */
+    .shot-number,
+    .shot-vfx .vfx-checkbox {
+        transform: none;
+    }
+
     /* sizer 用 ::after 撑宽测量，字号不同会被截断，需与输入框保持一致 */
     .shot-time-input-sizer::after,
     .shot-time-unit {
@@ -5134,79 +5155,44 @@ html.is-mobile-view .edit-lock-banner {
         color: var(--text-muted);
     }
 
-    /* 拍摄参数条：只显示已选项，标签化 */
-    .shot-camera-move {
-        justify-content: flex-start;
-        gap: 0.4rem;
-        padding: 0.45rem 0.75rem 0.1rem;
-    }
-
-    .radio-label:not(.is-selected) {
+    /* 拍摄参数条：机位支撑 + 景别 + 运镜 合并为同一行统一风格小标签，
+       由 JS 在 .shot-details 顶部同步维护 .shot-mobile-params（桌面端隐藏） */
+    .shot-camera-move,
+    .shot-select-row,
+    .shot-select-row + .divider {
         display: none;
     }
 
-    .radio-label {
-        gap: 0;
-        padding: 0.12rem 0.55rem;
-        border: 1px solid currentColor;
-        border-radius: 999px;
-        color: var(--text-main);
-        font-weight: 600;
-        font-size: 0.78rem;
-        cursor: default;
+    .shot-mobile-params {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 0.32rem;
+        padding: 0.5rem 0.75rem;
     }
 
-    .radio-label input,
-    .radio-custom {
+    .shot-mobile-params:empty {
         display: none;
     }
 
-    .shot-select-row {
-        justify-content: flex-start;
-        gap: 0.4rem;
-        padding: 0.4rem 0.75rem 0.15rem;
-    }
-
-    .shot-select-field {
-        flex: 0 0 auto;
-        max-width: none;
-    }
-
-    .shot-select-field::after {
-        display: none;
-    }
-
-    .shot-detail-select {
-        width: auto;
+    .shot-mobile-param-tag {
+        display: inline-flex;
+        align-items: center;
+        padding: 0.14rem 0.5rem;
         border: 1px solid var(--border-color);
-        border-radius: 999px;
-        padding: 0.18rem 0.85rem;
-        font-size: 0.78rem;
+        border-radius: var(--radius-sm);
+        background: var(--bg-color);
+        color: var(--text-main);
+        font-size: 0.76rem;
         font-weight: 600;
-        cursor: default;
-        pointer-events: none;
+        line-height: 1.35;
+        white-space: nowrap;
     }
 
-    .shot-detail-select:invalid {
-        color: var(--text-muted);
-        font-style: normal;
-    }
-
-    .shot-card[data-has-size="false"] .shot-select-field:has(.shot-size-select) {
-        display: none;
-    }
-
-    .shot-card[data-has-movement="false"] .shot-select-field:has(.camera-movement-select) {
-        display: none;
-    }
-
-    .shot-card[data-has-size="false"][data-has-movement="true"] .shot-select-divider,
-    .shot-card[data-has-size="true"][data-has-movement="false"] .shot-select-divider {
-        display: none;
-    }
-
-    .shot-card:not([data-has-size="true"]):not([data-has-movement="true"]) .shot-select-row {
-        display: none;
+    /* 仅当下方有画面内容或备注时，参数条才显示柔和 1px 下边框 */
+    .shot-card[data-has-action="true"] .shot-mobile-params,
+    .shot-card[data-has-dialogue="true"] .shot-mobile-params {
+        border-bottom: 1px solid var(--border-color);
     }
 
     /* 文本内容区：字号提升 + 空字段整体隐藏 */
@@ -5214,11 +5200,16 @@ html.is-mobile-view .edit-lock-banner {
         font-size: 0.9rem;
         line-height: 1.55;
         text-align: left;
-        padding: 0.55rem 0.78rem;
+        padding: 0.55rem 0.75rem;
     }
 
     .auto-resize-textarea[data-placeholder]:empty::before {
         display: none;
+    }
+
+    /* 分割线与正文左右缩进（0.75rem）完全对齐 */
+    .divider {
+        width: calc(100% - 1.5rem);
     }
 
     .shot-card[data-has-action="false"] .text-action {
@@ -5231,13 +5222,6 @@ html.is-mobile-view .edit-lock-banner {
 
     .shot-card[data-has-action="false"] .text-action + .divider,
     .shot-card[data-has-dialogue="false"] .text-action + .divider {
-        display: none;
-    }
-
-    /* select-row 与文本区之间的分割线：仅当参数行整行隐藏，
-       或画面内容与备注同时为空时才隐藏 */
-    .shot-card:not([data-has-size="true"]):not([data-has-movement="true"]) .shot-select-row + .divider,
-    .shot-card[data-has-action="false"][data-has-dialogue="false"] .shot-select-row + .divider {
         display: none;
     }
 
@@ -5269,7 +5253,6 @@ html.is-mobile-view .edit-lock-banner {
         min-height: 54px;
         padding: 0.5rem 0.7rem;
         margin-bottom: 0.8rem;
-        border-radius: 10px;
         gap: 0.55rem;
     }
 
@@ -5402,7 +5385,7 @@ html.is-mobile-view .edit-lock-banner {
         gap: 0.5rem;
         padding: 0.55rem 0.7rem;
         border: 1px solid var(--border-color);
-        border-radius: 10px;
+        border-radius: var(--shot-card-radius);
         background: color-mix(in srgb, var(--text-main) 6%, var(--card-bg));
     }
 
@@ -5419,9 +5402,9 @@ html.is-mobile-view .edit-lock-banner {
         gap: 0.45rem;
         padding: 0.55rem 0.65rem 0.6rem;
         border: 1px solid var(--border-color);
-        border-radius: 10px;
+        border-radius: var(--shot-card-radius);
         background: var(--card-bg);
-        box-shadow: 3px 3px 0 rgba(15, 23, 42, 0.08);
+        box-shadow: 3px 3px 0 var(--shot-card-shadow-color);
         scroll-margin-top: 64px;
     }
 

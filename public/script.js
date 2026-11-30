@@ -527,12 +527,14 @@ document.addEventListener('DOMContentLoaded', async () => {
             const name = (projectInput ? projectInput.value : '').trim();
             mobileProjectTitle.textContent = name || '未命名项目';
         }
+        syncMobileSceneJump();
         if (mobileTotalDuration && projectTotalDuration) {
             const match = /总时长\s+(.+)$/.exec(projectTotalDuration.textContent || '');
-            mobileTotalDuration.textContent = match ? match[1] : '0s';
+            const value = match ? match[1] : '0s';
+            const hasScenePill = Boolean(mobileSceneJumpBtn && !mobileSceneJumpBtn.hidden);
+            mobileTotalDuration.textContent = hasScenePill ? `· ${value}` : `总时长 ${value}`;
             mobileTotalDuration.hidden = false;
         }
-        syncMobileSceneJump();
     }
 
     function buildSceneSheetItems(segments) {
@@ -2414,6 +2416,29 @@ document.addEventListener('DOMContentLoaded', async () => {
             const radio = label.querySelector('input[type="radio"]');
             label.classList.toggle('is-selected', Boolean(radio?.checked));
         });
+
+        // 手机端参数标签条：机位支撑 + 景别 + 运镜 合并为同一行统一风格只读标签
+        let paramsBar = card.querySelector('.shot-mobile-params');
+        const details = card.querySelector('.shot-details');
+        if (!paramsBar && details) {
+            paramsBar = document.createElement('div');
+            paramsBar.className = 'shot-mobile-params';
+            paramsBar.setAttribute('aria-hidden', 'true');
+            details.prepend(paramsBar);
+        }
+        if (paramsBar) {
+            const checkedRadio = card.querySelector('.shot-camera-move input[type="radio"]:checked');
+            const tags = [];
+            if (checkedRadio?.value) tags.push(toChineseMoveLabel(checkedRadio.value));
+            if (shotSizeSelect?.value) tags.push(shotSizeSelect.value);
+            if (cameraMovementSelect?.value) tags.push(cameraMovementSelect.value);
+            paramsBar.replaceChildren(...tags.map((tag) => {
+                const tagElement = document.createElement('span');
+                tagElement.className = 'shot-mobile-param-tag';
+                tagElement.textContent = tag;
+                return tagElement;
+            }));
+        }
     }
 
     function shouldConfirmShotDeletion(cards) {
