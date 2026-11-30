@@ -4753,15 +4753,29 @@ html.is-mobile-view .edit-lock-banner {
     }
 
     .home-header {
-        position: sticky;
+        position: fixed;
         top: 0;
+        left: 0;
+        right: 0;
+        width: 100%;
+        max-width: none;
+        margin: 0;
         display: grid;
         grid-template-columns: minmax(0, 1fr) auto;
         align-items: center;
         gap: 0.55rem 0.75rem;
-        padding: 0.55rem 0.8rem;
-        margin-bottom: 0.9rem;
+        padding: calc(env(safe-area-inset-top) + 0.5rem) 0.85rem 0.6rem;
+        border: 0;
+        border-bottom: 1px solid var(--border-color);
+        border-radius: 0;
+        background: var(--bg-color);
+        box-shadow: none;
+        z-index: 100;
         flex-wrap: nowrap;
+    }
+
+    .home-main {
+        padding-top: calc(104px + env(safe-area-inset-top));
     }
 
     .home-header-left {
@@ -4841,20 +4855,31 @@ html.is-mobile-view .edit-lock-banner {
         padding: 0.65rem 0.7rem calc(1.5rem + env(safe-area-inset-bottom));
     }
 
-    /* 顶栏统一纸面编辑风：圆角 var(--radius-lg)，硬阴影收轻 */
-    .home-header,
-    .project-header,
-    .rundown-topbar {
-        border-radius: var(--radius-lg);
-        box-shadow: 3px 3px 0 color-mix(in srgb, var(--text-main) 45%, transparent);
+    /* 分镜页：非悬浮实色贴边顶栏，无缝融入 iOS 状态栏 */
+    .editor-view {
+        padding: calc(54px + env(safe-area-inset-top) + 0.7rem) 0.7rem calc(1.5rem + env(safe-area-inset-bottom));
     }
 
     .project-header {
+        position: fixed;
         top: 0;
+        left: 0;
+        right: 0;
+        width: 100%;
+        max-width: none;
+        margin: 0;
+        display: flex;
+        align-items: center;
+        height: calc(54px + env(safe-area-inset-top));
+        min-height: 0;
+        padding: env(safe-area-inset-top) 0.75rem 0;
+        border: 0;
+        border-bottom: 1px solid var(--border-color);
+        border-radius: 0;
+        background: var(--bg-color);
+        box-shadow: none;
+        z-index: 100;
         gap: 0;
-        min-height: 54px;
-        padding: 0.4rem 0.55rem;
-        margin-bottom: 0.9rem;
     }
 
     /* 彻底隐藏左侧权限彩条（含 data-access-role 变体），不再压住返回键 */
@@ -4875,6 +4900,7 @@ html.is-mobile-view .edit-lock-banner {
         min-width: 0;
     }
 
+    /* 返回键融合权限颜色：按 .project-header[data-access-role] 动态取色 */
     .mobile-bar-icon-btn {
         flex: 0 0 auto;
         width: 36px;
@@ -4882,11 +4908,32 @@ html.is-mobile-view .edit-lock-banner {
         border: 1px solid var(--text-main);
         border-radius: var(--radius-md);
         background: var(--home-action-green);
-        color: var(--text-main);
+        color: #292821;
         display: inline-flex;
         align-items: center;
         justify-content: center;
         cursor: pointer;
+    }
+
+    .project-header[data-access-role="owner"] .mobile-bar-icon-btn {
+        background: #8ab6a9;
+        color: #292821;
+    }
+
+    .project-header[data-access-role="admin"] .mobile-bar-icon-btn {
+        background: #dc4f43;
+        color: #fffdf8;
+    }
+
+    .project-header[data-access-role="editor"] .mobile-bar-icon-btn {
+        background: #3b82f6;
+        color: #fffdf8;
+    }
+
+    .project-header[data-access-role="viewer"] .mobile-bar-icon-btn,
+    .project-header[data-access-role="anonymous"] .mobile-bar-icon-btn {
+        background: #e9b84c;
+        color: #292821;
     }
 
     .mobile-bar-icon-btn.hidden {
@@ -4987,7 +5034,7 @@ html.is-mobile-view .edit-lock-banner {
         min-height: 36px;
         padding: 0.3rem 0;
         cursor: pointer;
-        scroll-margin-top: 64px;
+        scroll-margin-top: calc(54px + env(safe-area-inset-top) + 12px);
     }
 
     .scene-divider-label {
@@ -5003,9 +5050,10 @@ html.is-mobile-view .edit-lock-banner {
     }
 
     .storyboard-grid > .shot-card {
-        width: 100%;
-        max-width: 100%;
-        scroll-margin-top: 64px;
+        /* width:auto 而非 100%：避免叠加打组卡片 1.5px margin 溢出右侧 */
+        width: auto;
+        max-width: none;
+        scroll-margin-top: calc(54px + env(safe-area-inset-top) + 12px);
     }
 
     .shot-card,
@@ -5024,15 +5072,26 @@ html.is-mobile-view .edit-lock-banner {
     }
 
     #storyboard-grid > .shot-card.shot-grouped.is-group-edge-start {
-        border-radius: var(--shot-card-radius) var(--shot-card-radius) 0 0;
+        border-radius: calc(var(--shot-card-radius) - 1.5px) calc(var(--shot-card-radius) - 1.5px) 0 0;
     }
 
     #storyboard-grid > .shot-card.shot-grouped.is-group-edge-end {
-        border-radius: 0 0 var(--shot-card-radius) var(--shot-card-radius);
+        border-radius: 0 0 calc(var(--shot-card-radius) - 1.5px) calc(var(--shot-card-radius) - 1.5px);
     }
 
     #storyboard-grid > .shot-card.shot-grouped.is-group-edge-start.is-group-edge-end {
-        border-radius: var(--shot-card-radius);
+        border-radius: calc(var(--shot-card-radius) - 1.5px);
+    }
+
+    /* 外框边框画 2px，多出的 0.5px 藏在 z-index:1 的卡片边缘底下：
+       消除 Retina 屏顶部 1px 斜线露缝，可见描边正好 1.5px */
+    .shot-group-frame-seg {
+        border-width: 2px;
+        box-shadow: 3px 3px 0 var(--shot-card-shadow-color);
+    }
+
+    .shot-group-frame-body.is-hovered .shot-group-frame-seg {
+        box-shadow: 3px 3px 0 var(--shot-card-shadow-color);
     }
 
     /* 卡片顶栏 */
@@ -5227,7 +5286,7 @@ html.is-mobile-view .edit-lock-banner {
 
     /* 拍摄日程页 */
     .rundown-view {
-        padding: 0.65rem 0.7rem calc(1.5rem + env(safe-area-inset-bottom));
+        padding: calc(54px + env(safe-area-inset-top) + 0.7rem) 0.7rem calc(1.5rem + env(safe-area-inset-bottom));
     }
 
     .rundown-kicker,
@@ -5246,13 +5305,25 @@ html.is-mobile-view .edit-lock-banner {
     }
 
     .rundown-topbar {
+        position: fixed;
         top: 0;
+        left: 0;
+        right: 0;
+        width: 100%;
+        max-width: none;
+        margin: 0;
         display: flex;
         flex-direction: row;
         align-items: center;
-        min-height: 54px;
-        padding: 0.5rem 0.7rem;
-        margin-bottom: 0.8rem;
+        height: calc(54px + env(safe-area-inset-top));
+        min-height: 0;
+        padding: env(safe-area-inset-top) 0.75rem 0;
+        border: 0;
+        border-bottom: 1px solid var(--border-color);
+        border-radius: 0;
+        background: var(--bg-color);
+        box-shadow: none;
+        z-index: 100;
         gap: 0.55rem;
     }
 
@@ -5279,7 +5350,7 @@ html.is-mobile-view .edit-lock-banner {
         background: transparent;
         box-shadow: none;
         border-radius: 0;
-        scroll-margin-top: 64px;
+        scroll-margin-top: calc(54px + env(safe-area-inset-top) + 12px);
     }
 
     .rundown-topbar-actions {
@@ -5405,7 +5476,7 @@ html.is-mobile-view .edit-lock-banner {
         border-radius: var(--shot-card-radius);
         background: var(--card-bg);
         box-shadow: 3px 3px 0 var(--shot-card-shadow-color);
-        scroll-margin-top: 64px;
+        scroll-margin-top: calc(54px + env(safe-area-inset-top) + 12px);
     }
 
     .rundown-mobile-top {
@@ -5488,6 +5559,14 @@ html.is-mobile-view .edit-lock-banner {
     .rundown-mobile-missing {
         color: var(--text-muted);
         font-size: 0.8rem;
+    }
+}
+
+/* 手机端深色模式：owner 返回键取主题绿 + 浅色字 */
+@media screen and (max-width: 768px) and (prefers-color-scheme: dark) {
+    .project-header[data-access-role="owner"] .mobile-bar-icon-btn {
+        background: var(--home-action-green);
+        color: #f0eadc;
     }
 }
 

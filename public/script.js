@@ -1646,10 +1646,30 @@ document.addEventListener('DOMContentLoaded', async () => {
             if (!cardsByUnitId.has(shotUnitId)) {
                 cardsByUnitId.set(shotUnitId, []);
             }
-            cardsByUnitId.get(shotUnitId).push(card);
+            const unitCards = cardsByUnitId.get(shotUnitId);
+            unitCards.push(card);
+            // 必须在测量（buildShotGroupRows）之前恢复 is-group-first：
+            // 手机端非首卡顶栏被 CSS 隐藏，若测量时首卡状态未就位，顶栏高度会算错
+            card.classList.toggle('is-group-first', unitCards.length === 1);
         });
         if (cardsByUnitId.size === 0) {
             return;
+        }
+
+        // 打组卡片尺寸监听：字体/图片加载完成后外框高度自动重算，避免滞后
+        if (shotGroupResizeObserver) {
+            shotGroupObservedCards.forEach((card) => {
+                if (!card.isConnected) {
+                    shotGroupResizeObserver.unobserve(card);
+                    shotGroupObservedCards.delete(card);
+                }
+            });
+            cardsByUnitId.forEach((cards) => cards.forEach((card) => {
+                if (!shotGroupObservedCards.has(card)) {
+                    shotGroupObservedCards.add(card);
+                    shotGroupResizeObserver.observe(card);
+                }
+            }));
         }
 
         const layer = document.createElement('div');
@@ -1667,7 +1687,6 @@ document.addEventListener('DOMContentLoaded', async () => {
         });
 
         cardsByUnitId.forEach((cards, shotUnitId) => {
-            cards.forEach((card, index) => card.classList.toggle('is-group-first', index === 0));
             const isHovered = !grid.classList.contains('is-multi-select')
                 && !grid.classList.contains('is-sorting')
                 && (hoveredShotUnitId === shotUnitId || cards.some((card) => card.matches(':hover')));
@@ -1746,6 +1765,16 @@ document.addEventListener('DOMContentLoaded', async () => {
             renderShotGroupFrames(storyboardGrid);
         });
         scheduleSyncCardInsertTriggers();
+    }
+
+    // 打组卡片尺寸变化（字体 / 图片加载）时重算外框；已观察过的卡不重复观察，
+    // 避免每次重渲染都触发 ResizeObserver 初始回调造成死循环
+    const shotGroupResizeObserver = typeof ResizeObserver === 'function'
+        ? new ResizeObserver(() => scheduleSyncShotGroupFrames())
+        : null;
+    const shotGroupObservedCards = new Set();
+    if (document.fonts?.ready) {
+        document.fonts.ready.then(() => scheduleSyncShotGroupFrames()).catch(() => {});
     }
 
     const CARD_INSERT_TRIGGER_SIZE = 18;
