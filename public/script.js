@@ -111,6 +111,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     const mobileSceneJumpBtn = document.getElementById('mobile-scene-jump-btn');
     const mobileTotalDuration = document.getElementById('mobile-total-duration');
     const mobileOpenRundownBtn = document.getElementById('mobile-open-rundown-btn');
+    const homeHeader = document.querySelector('.home-header');
+    const mobileHomeSearchBtn = document.getElementById('mobile-home-search-btn');
+    const mobileHomeSearchCancelBtn = document.getElementById('mobile-home-search-cancel-btn');
     const appContainer = document.querySelector('.app-container');
     const projectHeader = document.querySelector('.project-header');
     const headerTextInputs = projectHeader ? projectHeader.querySelectorAll('.flex-1 .header-input') : [];
@@ -722,6 +725,21 @@ document.addEventListener('DOMContentLoaded', async () => {
         });
     });
 
+    // 主页手机端可折叠搜索框
+    function setMobileHomeSearchOpen(open) {
+        if (!homeHeader) return;
+        homeHeader.classList.toggle('is-mobile-search-open', open);
+        if (open) {
+            projectSearchInput?.focus();
+        } else if (projectSearchInput && projectSearchInput.value) {
+            projectSearchInput.value = '';
+            refreshProjects();
+        }
+    }
+
+    mobileHomeSearchBtn?.addEventListener('click', () => setMobileHomeSearchOpen(true));
+    mobileHomeSearchCancelBtn?.addEventListener('click', () => setMobileHomeSearchOpen(false));
+
     mobileOpenRundownBtn?.addEventListener('click', () => {
         openRundownView().catch((error) => {
             console.error('Open rundown failed:', error);
@@ -763,6 +781,11 @@ document.addEventListener('DOMContentLoaded', async () => {
             && !saveConflictActive) {
             // 拉宽切回桌面态：自动补回编辑锁
             await acquireCurrentProjectLock(false);
+        }
+
+        if (!isMobileView) {
+            // 切回桌面态：收起手机端搜索展开态
+            homeHeader?.classList.remove('is-mobile-search-open');
         }
 
         applyEditorAccess();
@@ -5675,6 +5698,12 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (event.key === 'Escape' && !sceneSheetBackdrop.hidden) {
             event.preventDefault();
             closeMobileSceneSheet();
+            return;
+        }
+        if (event.key === 'Escape'
+            && homeHeader?.classList.contains('is-mobile-search-open')) {
+            event.preventDefault();
+            setMobileHomeSearchOpen(false);
             return;
         }
 
