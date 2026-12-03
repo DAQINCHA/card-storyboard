@@ -5639,6 +5639,34 @@ document.addEventListener('DOMContentLoaded', async () => {
         return null;
     }
 
+    function isModalElementVisible(element) {
+        if (!(element instanceof Element) || !element.isConnected) {
+            return false;
+        }
+        if (element.closest('[hidden], .hidden, [aria-hidden="true"]')) {
+            return false;
+        }
+        let node = element;
+        while (node && node !== document.documentElement) {
+            const style = window.getComputedStyle(node);
+            if (style.display === 'none' || style.visibility === 'hidden') {
+                return false;
+            }
+            node = node.parentElement;
+        }
+        return true;
+    }
+
+    function hasOpenModalDialog() {
+        if (shotLightbox.classList.contains('is-open')) {
+            return true;
+        }
+        const modalElements = document.querySelectorAll(
+            '.app-dialog-backdrop, .takeover-alert-backdrop, [role="dialog"][aria-modal="true"], [role="alertdialog"][aria-modal="true"]'
+        );
+        return Array.from(modalElements).some(isModalElementVisible);
+    }
+
     function shouldIgnoreHistoryShortcut(event) {
         const activeView = getActiveHistoryView();
         if (activeView !== 'editor' && activeView !== 'rundown') {
@@ -5647,7 +5675,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (editorReadOnly || saveConflictActive || !currentProjectId) {
             return true;
         }
-        if (document.querySelector('.app-dialog-backdrop, [role="dialog"][aria-modal="true"]')) {
+        if (hasOpenModalDialog()) {
             return true;
         }
         const target = event.target instanceof Element ? event.target : null;
