@@ -1,5 +1,5 @@
 import { ApiError, apiRequest } from './js/api.js';
-import { bootstrapAccess } from './js/auth.js';
+import { bootstrapAccess, createAvatarElement } from './js/auth.js';
 import { openSharingDialog } from './js/sharing.js';
 import {
     DEFAULT_SCENE_HEADER_COLOR,
@@ -339,6 +339,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         saveStatusElement.dataset.state = displayState;
         saveStatusElement.querySelector('.save-status-label').textContent = labels[displayState];
         saveStatusElement.classList.remove('hidden');
+        if (editLockBanner?.dataset.tone === 'editing') editLockBanner.dataset.saveState = displayState;
     }
 
     function setSaveStatusState(state) {
@@ -351,12 +352,16 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (!editLockBanner) return;
         editLockBanner.innerHTML = '';
         saveStatusElement = null;
-        editLockBanner.classList.toggle('hidden', !message);
-        editLockBanner.classList.toggle('has-save-status', Boolean(message && options.showSaveStatus));
-        const hasActions = Boolean(message && (options.force || options.reload || options.saveCopy));
+        const hasContent = Boolean(message || options.stateText);
+        editLockBanner.classList.toggle('hidden', !hasContent);
+        editLockBanner.classList.toggle('has-save-status', Boolean(hasContent && options.showSaveStatus));
+        const hasActions = Boolean(hasContent && (options.force || options.reload || options.saveCopy));
         editLockBanner.classList.toggle('has-actions', hasActions);
-        if (!message) {
+        editLockBanner.classList.toggle('has-editor', Boolean(hasContent && options.editor));
+        if (!hasContent) {
             delete editLockBanner.dataset.tone;
+            delete editLockBanner.dataset.saveState;
+            editLockBanner.removeAttribute('title');
             return;
         }
         let tone = 'readonly';
@@ -371,9 +376,36 @@ document.addEventListener('DOMContentLoaded', async () => {
 
         const main = document.createElement('div');
         main.className = 'edit-lock-main';
+        if (options.editor) {
+            main.appendChild(createAvatarElement({
+                name: options.editor.name || '',
+                username: options.editor.username || '',
+                avatarUrl: options.editor.avatarUrl || '',
+                className: 'edit-lock-avatar'
+            }));
+        }
         const text = document.createElement('span');
         text.className = 'edit-lock-message';
-        text.textContent = message;
+        if (options.stateText) {
+            if (options.editor?.name) {
+                const nameSpan = document.createElement('span');
+                nameSpan.className = 'edit-lock-name';
+                nameSpan.textContent = options.editor.name;
+                text.appendChild(nameSpan);
+            }
+            const stateSpan = document.createElement('span');
+            stateSpan.className = 'edit-lock-state';
+            stateSpan.textContent = options.stateText;
+            text.appendChild(stateSpan);
+            if (options.detailText) {
+                const detailSpan = document.createElement('span');
+                detailSpan.className = 'edit-lock-detail';
+                detailSpan.textContent = options.detailText;
+                text.appendChild(detailSpan);
+            }
+        } else {
+            text.textContent = message;
+        }
         main.appendChild(text);
         if (options.showSaveStatus) {
             const status = document.createElement('span');
@@ -420,7 +452,33 @@ document.addEventListener('DOMContentLoaded', async () => {
             (actions || editLockBanner).appendChild(button);
         }
         if (actions) editLockBanner.appendChild(actions);
+        const titleParts = [];
+        if (options.stateText) {
+            if (options.editor?.name) titleParts.push(options.editor.name);
+            titleParts.push(options.stateText);
+            if (options.detailText) titleParts.push(options.detailText);
+        }
+        editLockBanner.title = titleParts.length ? titleParts.join('') : message;
+        if (tone === 'editing') editLockBanner.dataset.saveState = saveStatusState;
     }
+
+    window.addEventListener('storyboard-avatar-updated', (event) => {
+        const user = accessContext?.user;
+        if (!user) return;
+        const detail = event.detail || {};
+        if (Number(detail.userId) !== Number(user.id)) return;
+        user.avatarUrl = detail.avatarUrl || '';
+        if (editLockBanner
+            && !editLockBanner.classList.contains('hidden')
+            && editLockBanner.dataset.tone === 'editing') {
+            const selfName = user.displayName || user.username || '';
+            setLockBanner('', {
+                showSaveStatus: true,
+                editor: { name: selfName, username: user.username || '', avatarUrl: user.avatarUrl || '' },
+                stateText: '正在编辑'
+            });
+        }
+    });
 
     function showTakeoverNotice(error) {
         if (error?.code !== 'edit_lock_lost') return '';
@@ -864,7 +922,13 @@ document.addEventListener('DOMContentLoaded', async () => {
                         takeoverHolder
                             ? `编辑权已被 ${takeoverHolder} 接管，本地内容不会继续自动保存。`
                             : '编辑权已失效，本地内容不会继续自动保存。',
-                        { reload: true, saveCopy: hasUnsavedChanges }
+                        {
+                            reload: true,
+                            saveCopy: hasUnsavedChanges,
+                            editor: error.details
+                                ? { name: takeoverHolder, username: error.details.username || '', avatarUrl: error.details.avatarUrl || '' }
+                                : null
+                        }
                     );
                     applyEditorAccess();
                 }
@@ -960,14 +1024,32 @@ document.addEventListener('DOMContentLoaded', async () => {
             saveConflictActive = false;
             takeoverNoticeShown = false;
             setSaveStatusState(hasUnsavedChanges ? 'unsaved' : 'saved');
-            setLockBanner('正在编辑', { showSaveStatus: true });
+            const selfName = accessContext.user?.displayName || accessContext.user?.username || '';
+            setLockBanner('', {
+                showSaveStatus: true,
+                editor: {
+                    name: selfName,
+                    username: accessContext.user?.username || '',
+                    avatarUrl: accessContext.user?.avatarUrl || ''
+                },
+                stateText: '正在编辑'
+            });
             applyEditorAccess();
             startLockHeartbeat();
             return true;
         } catch (error) {
             editLeaseToken = '';
             const holder = error.details?.displayName || error.details?.username || '另一位用户';
-            setLockBanner(`项目正由 ${holder} 编辑，当前以只读方式打开。`, { force: Boolean(currentCapabilities.canForceLock) });
+            setLockBanner('', {
+                force: Boolean(currentCapabilities.canForceLock),
+                editor: {
+                    name: holder,
+                    username: error.details?.username || '',
+                    avatarUrl: error.details?.avatarUrl || ''
+                },
+                stateText: '正在编辑',
+                detailText: '，当前以只读方式打开'
+            });
             applyEditorAccess();
             return false;
         }
@@ -3706,7 +3788,14 @@ document.addEventListener('DOMContentLoaded', async () => {
                         : (takeoverHolder
                             ? `编辑权已被 ${takeoverHolder} 接管；已停止自动保存。`
                             : '编辑锁已失效；已停止自动保存。'),
-                    { reload: true, saveCopy: true, showSaveStatus: true }
+                    {
+                        reload: true,
+                        saveCopy: true,
+                        showSaveStatus: true,
+                        editor: error.status === 423 && error.details
+                            ? { name: takeoverHolder, username: error.details.username || '', avatarUrl: error.details.avatarUrl || '' }
+                            : null
+                    }
                 );
                 applyEditorAccess();
                 return;
@@ -5120,7 +5209,20 @@ document.addEventListener('DOMContentLoaded', async () => {
             // 手机查看模式：不申请编辑锁，避免顶掉桌面端/协作者；横幅也不展示
             applyEditorAccess();
         } else {
-            setLockBanner(project.accessRole === 'anonymous' ? '匿名只读分享' : '你对该项目拥有只读权限。');
+            if (project.accessRole !== 'anonymous' && project.editLock?.held) {
+                const holder = project.editLock.displayName || project.editLock.username || '另一位用户';
+                setLockBanner('', {
+                    editor: {
+                        name: holder,
+                        username: project.editLock.username || '',
+                        avatarUrl: project.editLock.avatarUrl || ''
+                    },
+                    stateText: '正在编辑',
+                    detailText: '，当前以只读方式打开'
+                });
+            } else {
+                setLockBanner(project.accessRole === 'anonymous' ? '匿名只读分享' : '你对该项目拥有只读权限。');
+            }
             applyEditorAccess();
         }
         return true;

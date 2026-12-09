@@ -53,6 +53,7 @@ const SESSION_COOKIE = 'storyboard_session';
 const SHARE_COOKIE = 'storyboard_share';
 const MAX_REQUEST_BYTES = 20 * 1024 * 1024;
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+const MAX_AVATAR_BYTES = 2 * 1024 * 1024;
 const PROJECT_PRESENCE_MS = 30000;
 const SESSION_IDLE_MS = 12 * 60 * 60 * 1000;
 const SESSION_ABSOLUTE_MS = 7 * 24 * 60 * 60 * 1000;
@@ -176,6 +177,10 @@ function buildImageUrl(projectId, imageId) {
   return `/api/projects/${projectId}/images/${encodeURIComponent(imageId)}`;
 }
 
+function buildAvatarUrl(userId, avatarUpdatedAt) {
+  return avatarUpdatedAt ? `/api/users/${userId}/avatar?v=${avatarUpdatedAt}` : '';
+}
+
 function buildShareImageUrl(imageId) {
   return `/api/share/images/${encodeURIComponent(imageId)}`;
 }
@@ -187,6 +192,16 @@ function parseImageDataUrl(imageSrc) {
   const imageData = Buffer.from(match[2].replace(/\s/g, ''), 'base64');
   if (!imageData.length) throw new Error('Image data is empty');
   if (imageData.length > MAX_IMAGE_BYTES) throw new Error('Image exceeds the 8 MB limit');
+  return { mimeType: match[1].toLowerCase(), imageData };
+}
+
+function parseAvatarDataUrl(imageSrc) {
+  if (typeof imageSrc !== 'string') return null;
+  const match = IMAGE_DATA_URL_PATTERN.exec(imageSrc);
+  if (!match) return null;
+  const imageData = Buffer.from(match[2].replace(/\s/g, ''), 'base64');
+  if (!imageData.length) throw new HttpError(400, 'Avatar image data is empty', 'invalid_avatar');
+  if (imageData.length > MAX_AVATAR_BYTES) throw new HttpError(400, 'Avatar image exceeds the 2 MB limit', 'invalid_avatar');
   return { mimeType: match[1].toLowerCase(), imageData };
 }
 
@@ -340,7 +355,8 @@ function createStoryboardStore(databasePath) {
     return row ? {
       id: row.id, username: row.username, displayName: row.display_name,
       isAdmin: row.username === 'admin' && Boolean(row.is_admin), isActive: Boolean(row.is_active),
-      mustChangePassword: Boolean(row.must_change_password)
+      mustChangePassword: Boolean(row.must_change_password),
+      avatarUrl: buildAvatarUrl(row.id, row.avatar_updated_at)
     } : null;
   }
 
@@ -357,7 +373,7 @@ function createStoryboardStore(databasePath) {
     const now = Date.now();
     const row = db.prepare(`
       SELECT s.*, u.username, u.display_name, u.is_admin, u.is_active, u.must_change_password,
-             u.session_version AS current_session_version
+             u.avatar_updated_at, u.session_version AS current_session_version
       FROM user_sessions s JOIN users u ON u.id = s.user_id
       WHERE s.token_hash = ? AND s.revoked_at IS NULL
     `).get(tokenHash(rawToken));
@@ -371,6 +387,8 @@ function createStoryboardStore(databasePath) {
     return {
       id: row.id, userId: row.user_id, username: row.username, displayName: row.display_name,
       isAdmin: row.username === 'admin' && Boolean(row.is_admin), mustChangePassword: Boolean(row.must_change_password),
+      avatarUpdatedAt: row.avatar_updated_at || null,
+      avatarUrl: buildAvatarUrl(row.user_id, row.avatar_updated_at),
       csrfTokenHash: Buffer.from(row.csrf_token_hash)
     };
   }
@@ -497,7 +515,7 @@ function createStoryboardStore(databasePath) {
   }
 
   function getLockRow(projectId) {
-    return db.prepare(`SELECT l.*, u.username, u.display_name FROM project_edit_locks l JOIN users u ON u.id = l.user_id WHERE l.project_id = ?`).get(projectId) || null;
+    return db.prepare(`SELECT l.*, u.username, u.display_name, u.avatar_updated_at FROM project_edit_locks l JOIN users u ON u.id = l.user_id WHERE l.project_id = ?`).get(projectId) || null;
   }
 
   function currentLock(projectId) {
@@ -541,8 +559,9 @@ function createStoryboardStore(databasePath) {
   function publicLock(row, sessionId = null) {
     return row ? {
       held: true, isMine: row.session_id === sessionId, userId: row.user_id,
-      username: row.username, displayName: row.display_name, acquiredAt: row.acquired_at,
-      heartbeatAt: row.heartbeat_at, expiresAt: row.expires_at
+      username: row.username, displayName: row.display_name,
+      avatarUrl: buildAvatarUrl(row.user_id, row.avatar_updated_at),
+      acquiredAt: row.acquired_at, heartbeatAt: row.heartbeat_at, expiresAt: row.expires_at
     } : { held: false, isMine: false };
   }
 
@@ -883,6 +902,28 @@ function createStoryboardStore(databasePath) {
     audit('password_changed', { actorUserId: userId, targetUserId: userId });
   }
 
+  function getUserAvatar(userId) {
+    const row = db.prepare('SELECT avatar_mime, avatar_data FROM users WHERE id = ?').get(userId);
+    if (!row || !row.avatar_data) return null;
+    return row;
+  }
+
+  function updateUserAvatar(userId, { mimeType, imageData }) {
+    const now = Date.now();
+    db.prepare('UPDATE users SET avatar_mime = ?, avatar_data = ?, avatar_updated_at = ?, updated_at = ? WHERE id = ?')
+      .run(mimeType, imageData, now, now, userId);
+    audit('user_avatar_updated', { actorUserId: userId, targetUserId: userId });
+    return { avatarUrl: buildAvatarUrl(userId, now) };
+  }
+
+  function removeUserAvatar(userId) {
+    const now = Date.now();
+    db.prepare('UPDATE users SET avatar_mime = NULL, avatar_data = NULL, avatar_updated_at = NULL, updated_at = ? WHERE id = ?')
+      .run(now, userId);
+    audit('user_avatar_removed', { actorUserId: userId, targetUserId: userId });
+    return { avatarUrl: '' };
+  }
+
   return {
     db, audit, publicUser, getUserByUsername, createSession, getSession, revokeSession,
     revokeUserSessions, listProjects, getProjectAccess, requireProjectAccess, createProject,
@@ -896,6 +937,7 @@ function createStoryboardStore(databasePath) {
     listMembers, addOrUpdateMember, addOrUpdateMembers, listMemberCandidates, removeMember, transferOwnership,
     listShareLinks, createShareLink, revokeShareLink, getShare, getSharedProject,
     listUsers, createUser, registerUser, updateUser, deleteUser, resetUserPassword, changePassword,
+    getUserAvatar, updateUserAvatar, removeUserAvatar,
     close() { db.close(); }
   };
 }
@@ -974,7 +1016,7 @@ function createStoryboardApplication({
     const rawToken = parseCookies(request.headers.cookie)[SESSION_COOKIE];
     const session = store.getSession(rawToken);
     if (!session) throw new HttpError(401, 'Authentication required', 'authentication_required');
-    const auth = { session, rawToken, user: { id: session.userId, username: session.username, displayName: session.displayName, isAdmin: session.isAdmin, mustChangePassword: session.mustChangePassword } };
+    const auth = { session, rawToken, user: { id: session.userId, username: session.username, displayName: session.displayName, isAdmin: session.isAdmin, mustChangePassword: session.mustChangePassword, avatarUpdatedAt: session.avatarUpdatedAt } };
     if (session.mustChangePassword && !allowPasswordChange) throw new HttpError(403, 'Password change is required', 'password_change_required');
     return auth;
   }
@@ -1010,7 +1052,7 @@ function createStoryboardApplication({
   }
 
   function sessionPayload(auth) {
-    return { user: store.publicUser({ id: auth.user.id, username: auth.user.username, display_name: auth.user.displayName, is_admin: auth.user.isAdmin, is_active: true, must_change_password: auth.user.mustChangePassword }), csrfToken: deriveCsrfToken(auth.rawToken), insecureHttp: !secureCookies };
+    return { user: store.publicUser({ id: auth.user.id, username: auth.user.username, display_name: auth.user.displayName, is_admin: auth.user.isAdmin, is_active: true, must_change_password: auth.user.mustChangePassword, avatar_updated_at: auth.user.avatarUpdatedAt }), csrfToken: deriveCsrfToken(auth.rawToken), insecureHttp: !secureCookies };
   }
 
   const server = createServer(async (request, response) => {
@@ -1099,6 +1141,33 @@ function createStoryboardApplication({
         if (!validatePassword(payload.newPassword)) throw new HttpError(400, 'New password must contain 12 to 128 characters', 'invalid_password');
         store.changePassword(user.id, await hashPassword(payload.newPassword, passwordParams));
         return sendEmpty(response, 204, { 'Set-Cookie': serializeCookie(SESSION_COOKIE, '', { secure: secureCookies, maxAge: 0 }) });
+      }
+
+      if (url.pathname === '/api/auth/avatar' && request.method === 'PUT') {
+        const auth = authenticate(request, { allowPasswordChange: true }); requireCsrf(request, auth);
+        const payload = await readJson(request);
+        const avatar = parseAvatarDataUrl(payload.imageDataUrl);
+        if (!avatar) throw new HttpError(400, 'Avatar image format is invalid', 'invalid_avatar');
+        return sendJson(response, 200, store.updateUserAvatar(auth.user.id, avatar));
+      }
+
+      if (url.pathname === '/api/auth/avatar' && request.method === 'DELETE') {
+        const auth = authenticate(request, { allowPasswordChange: true }); requireCsrf(request, auth);
+        return sendJson(response, 200, store.removeUserAvatar(auth.user.id));
+      }
+
+      const userAvatarMatch = /^\/api\/users\/(\d+)\/avatar$/.exec(url.pathname);
+      if (userAvatarMatch && request.method === 'GET') {
+        authenticate(request, { allowPasswordChange: true });
+        const avatar = store.getUserAvatar(Number(userAvatarMatch[1]));
+        if (!avatar) throw new HttpError(404, 'Avatar not found', 'avatar_not_found');
+        response.writeHead(200, {
+          'Content-Type': avatar.avatar_mime,
+          'Cache-Control': 'private, max-age=3600',
+          'X-Content-Type-Options': 'nosniff'
+        });
+        response.end(Buffer.from(avatar.avatar_data));
+        return;
       }
 
       if (url.pathname === '/api/admin/project-presence' && request.method === 'GET') {

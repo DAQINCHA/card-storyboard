@@ -2,6 +2,107 @@ import { ApiError, apiRequest, setCsrfToken } from './api.js';
 
 let currentAuth = null;
 
+const AVATAR_TONES = 6;
+const MAX_AVATAR_SOURCE_BYTES = 2 * 1024 * 1024;
+
+function hashAvatarTone(source) {
+    let hash = 0;
+    for (const char of Array.from(String(source || ''))) {
+        hash = (hash * 31 + (char.codePointAt(0) || 0)) % AVATAR_TONES;
+    }
+    return Math.abs(hash);
+}
+
+export function getAvatarInitial(name, username) {
+    const source = String(name || username || '?').trim() || '?';
+    const initial = Array.from(source)[0] || '?';
+    return /^[a-z]$/i.test(initial) ? initial.toUpperCase() : initial;
+}
+
+export function createAvatarElement({ name = '', username = '', avatarUrl = '', className = '' } = {}) {
+    const avatar = document.createElement('span');
+    avatar.className = `user-avatar${className ? ` ${className}` : ''}`;
+    avatar.setAttribute('aria-hidden', 'true');
+    avatar.dataset.avatarTone = String(hashAvatarTone(username || name));
+    const initial = document.createElement('span');
+    initial.className = 'user-avatar-initial';
+    initial.textContent = getAvatarInitial(name, username);
+    avatar.appendChild(initial);
+    if (avatarUrl) {
+        const image = document.createElement('img');
+        image.src = avatarUrl;
+        image.alt = '';
+        image.addEventListener('error', () => image.remove());
+        avatar.appendChild(image);
+    }
+    return avatar;
+}
+
+function readFileAsDataUrl(file) {
+    return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('读取图片失败，请重试。'));
+        reader.readAsDataURL(file);
+    });
+}
+
+function loadImageFromUrl(url) {
+    return new Promise((resolve, reject) => {
+        const image = new Image();
+        image.onload = () => resolve(image);
+        image.onerror = () => reject(new Error('无法解析这张图片，请换一张。'));
+        image.src = url;
+    });
+}
+
+function estimateDataUrlBytes(dataUrl) {
+    const base64 = String(dataUrl).split(',', 2)[1] || '';
+    return Math.floor((base64.length * 3) / 4);
+}
+
+export async function prepareAvatarDataUrl(file) {
+    if (!file || typeof file.type !== 'string' || !file.type.startsWith('image/')) {
+        throw new Error('请选择 JPG / PNG / WebP / GIF 图片文件。');
+    }
+    if (file.size > 20 * 1024 * 1024) {
+        throw new Error('原始图片不能超过 20MB，请换一张更小的图片。');
+    }
+    if (file.type === 'image/gif') {
+        if (file.size > MAX_AVATAR_SOURCE_BYTES) {
+            throw new Error('GIF 动图不能超过 2MB，请先压缩或换一张更小的图片。');
+        }
+        const dataUrl = await readFileAsDataUrl(file);
+        if (estimateDataUrlBytes(dataUrl) > MAX_AVATAR_SOURCE_BYTES) {
+            throw new Error('GIF 动图不能超过 2MB，请先压缩或换一张更小的图片。');
+        }
+        return dataUrl;
+    }
+    const objectUrl = URL.createObjectURL(file);
+    try {
+        const image = await loadImageFromUrl(objectUrl);
+        const width = image.naturalWidth || image.width;
+        const height = image.naturalHeight || image.height;
+        const side = Math.min(width, height);
+        if (!side) throw new Error('无法解析这张图片，请换一张。');
+        const targetSize = 256;
+        const canvas = document.createElement('canvas');
+        canvas.width = targetSize;
+        canvas.height = targetSize;
+        const context = canvas.getContext('2d');
+        if (!context) throw new Error('当前浏览器无法处理图片，请换一个浏览器再试。');
+        context.drawImage(image, (width - side) / 2, (height - side) / 2, side, side, 0, 0, targetSize, targetSize);
+        let dataUrl = canvas.toDataURL('image/webp', 0.88);
+        if (!dataUrl.startsWith('data:image/webp')) dataUrl = canvas.toDataURL('image/jpeg', 0.88);
+        if (estimateDataUrlBytes(dataUrl) > MAX_AVATAR_SOURCE_BYTES) {
+            throw new Error('处理后的图片仍然超过 2MB，请换一张更小的图片。');
+        }
+        return dataUrl;
+    } finally {
+        URL.revokeObjectURL(objectUrl);
+    }
+}
+
 function setAppViewsHidden(hidden) {
     document.getElementById('home-view')?.classList.toggle('hidden', hidden);
     document.getElementById('editor-view')?.classList.toggle('hidden', hidden);
@@ -207,15 +308,107 @@ async function openAccountDialog() {
     const required = Boolean(currentAuth?.user?.mustChangePassword);
     const { body, close } = createDialog(required ? '首次登录必须修改密码' : '账户与密码', { dismissible: !required });
     body.innerHTML = `
-        <p class="dialog-note">当前账户：<strong></strong><span class="connection-mode hidden"> · 局域网 HTTP 模式</span></p>
+        <p class="dialog-note">当前账户：<strong class="account-current-name"></strong><span class="connection-mode hidden"> · 局域网 HTTP 模式</span></p>
+        <section class="account-avatar-section">
+            <div class="account-avatar-preview"></div>
+            <div class="account-avatar-meta">
+                <strong class="account-avatar-name"></strong>
+                <small class="account-avatar-username"></small>
+                <div class="account-avatar-actions">
+                    <button type="button" class="secondary-btn compact-btn avatar-upload-btn">上传头像</button>
+                    <button type="button" class="secondary-btn compact-btn avatar-remove-btn">移除头像</button>
+                </div>
+                <input type="file" class="avatar-file-input hidden" accept="image/png,image/jpeg,image/webp,image/gif">
+            </div>
+        </section>
+        <p class="avatar-hint">支持 JPG / PNG / WebP / GIF，未上传时默认以首字作为头像。</p>
+        <p class="avatar-message" aria-live="polite"></p>
+        <div class="dialog-divider"></div>
         <form class="stack-form">
             <label>当前密码<input name="currentPassword" type="password" autocomplete="current-password" required></label>
             <label>新密码<input name="newPassword" type="password" minlength="12" maxlength="128" autocomplete="new-password" required></label>
             <button class="primary-btn" type="submit">修改密码并退出其他会话</button>
             <p class="form-message" aria-live="polite"></p>
         </form>`;
-    body.querySelector('strong').textContent = currentAuth.user.displayName || currentAuth.user.username;
+    body.querySelector('.account-current-name').textContent = currentAuth.user.displayName || currentAuth.user.username;
     body.querySelector('.connection-mode')?.classList.toggle('hidden', !currentAuth.insecureHttp);
+
+    const avatarPreview = body.querySelector('.account-avatar-preview');
+    const avatarName = body.querySelector('.account-avatar-name');
+    const avatarUsername = body.querySelector('.account-avatar-username');
+    const avatarUploadButton = body.querySelector('.avatar-upload-btn');
+    const avatarRemoveButton = body.querySelector('.avatar-remove-btn');
+    const avatarFileInput = body.querySelector('.avatar-file-input');
+    const avatarMessage = body.querySelector('.avatar-message');
+
+    const renderAvatarSection = () => {
+        const user = currentAuth.user;
+        avatarPreview.innerHTML = '';
+        avatarPreview.appendChild(createAvatarElement({
+            name: user.displayName,
+            username: user.username,
+            avatarUrl: user.avatarUrl || ''
+        }));
+        avatarName.textContent = user.displayName || user.username;
+        avatarUsername.textContent = `@${user.username}`;
+        avatarRemoveButton.classList.toggle('hidden', !user.avatarUrl);
+    };
+
+    const broadcastAvatarUpdate = (avatarUrl) => {
+        const userId = currentAuth.user.id;
+        currentAuth.user.avatarUrl = avatarUrl;
+        renderAvatarSection();
+        renderHeaderAccountAvatar(currentAuth);
+        window.dispatchEvent(new CustomEvent('storyboard-avatar-updated', {
+            detail: { userId, avatarUrl }
+        }));
+    };
+
+    avatarUploadButton.addEventListener('click', () => avatarFileInput.click());
+    avatarFileInput.addEventListener('change', async () => {
+        const file = avatarFileInput.files?.[0];
+        avatarFileInput.value = '';
+        if (!file) return;
+        delete avatarMessage.dataset.state;
+        avatarMessage.textContent = '正在处理图片…';
+        avatarUploadButton.disabled = true;
+        avatarRemoveButton.disabled = true;
+        try {
+            const imageDataUrl = await prepareAvatarDataUrl(file);
+            const result = await apiRequest('/api/auth/avatar', {
+                method: 'PUT',
+                body: JSON.stringify({ imageDataUrl })
+            });
+            broadcastAvatarUpdate(result?.avatarUrl || '');
+            avatarMessage.textContent = '头像已更新。';
+        } catch (error) {
+            avatarMessage.dataset.state = 'error';
+            avatarMessage.textContent = error.message || '头像上传失败，请稍后再试。';
+        } finally {
+            avatarUploadButton.disabled = false;
+            avatarRemoveButton.disabled = false;
+        }
+    });
+    avatarRemoveButton.addEventListener('click', async () => {
+        delete avatarMessage.dataset.state;
+        avatarMessage.textContent = '正在移除头像…';
+        avatarUploadButton.disabled = true;
+        avatarRemoveButton.disabled = true;
+        try {
+            const result = await apiRequest('/api/auth/avatar', { method: 'DELETE' });
+            broadcastAvatarUpdate(result?.avatarUrl || '');
+            avatarMessage.textContent = '头像已移除。';
+        } catch (error) {
+            avatarMessage.dataset.state = 'error';
+            avatarMessage.textContent = error.message || '移除头像失败，请稍后再试。';
+        } finally {
+            avatarUploadButton.disabled = false;
+            avatarRemoveButton.disabled = false;
+        }
+    });
+
+    renderAvatarSection();
+
     const form = body.querySelector('form');
     form.addEventListener('submit', async (event) => {
         event.preventDefault();
@@ -307,10 +500,32 @@ async function openAdminDialog() {
     try { await render(); } catch (error) { list.textContent = error.message; }
 }
 
+function renderHeaderAccountAvatar(auth = currentAuth) {
+    const accountName = document.getElementById('account-name');
+    const user = auth?.user;
+    if (!accountName || !user) return;
+    const parent = accountName.parentElement;
+    if (!parent) return;
+    let chip = parent.querySelector('.account-user-chip');
+    if (!chip) {
+        chip = document.createElement('span');
+        chip.className = 'account-user-chip';
+        parent.insertBefore(chip, accountName);
+    }
+    chip.innerHTML = '';
+    chip.appendChild(createAvatarElement({
+        name: user.displayName,
+        username: user.username,
+        avatarUrl: user.avatarUrl || '',
+        className: 'account-header-avatar'
+    }));
+}
+
 function configureAccountControls(auth) {
     currentAuth = auth;
     const accountName = document.getElementById('account-name');
     if (accountName) accountName.textContent = auth.user.displayName || auth.user.username;
+    renderHeaderAccountAvatar(auth);
     document.getElementById('account-btn')?.addEventListener('click', () => {
         window.history.pushState(null, '', '/account');
         openAccountDialog();

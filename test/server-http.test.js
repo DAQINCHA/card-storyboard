@@ -138,7 +138,7 @@ test('serves hardened frontend and health endpoint without leaking the database 
     const healthResponse = await fetch(`${baseUrl}/api/health`);
     assert.equal(healthResponse.status, 200);
     const health = await healthResponse.json();
-    assert.deepEqual(health, { ok: true, service: 'card-storyboard', schemaVersion: 8 });
+    assert.deepEqual(health, { ok: true, service: 'card-storyboard', schemaVersion: 9 });
     assert.equal(healthResponse.headers.get('x-frame-options'), 'DENY');
     assert.match(healthResponse.headers.get('content-security-policy'), /default-src 'self'/);
 
@@ -773,7 +773,7 @@ test('migrates v4 project presence to per-browser-tab records', async () => {
     assert.deepEqual((await (await api(baseUrl, admin, '/api/admin/project-presence')).json()).userIds, [admin.user.id]);
 
     const db = openDatabase(databasePath);
-    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 8);
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 9);
     assert.ok(db.prepare('PRAGMA table_info(project_presence)').all().some((column) => column.name === 'presence_id'));
     db.close();
   }, async (databasePath) => {
@@ -795,6 +795,7 @@ test('migrates v4 project presence to per-browser-tab records', async () => {
       DELETE FROM schema_migrations WHERE version = 6;
       DELETE FROM schema_migrations WHERE version = 7;
       DELETE FROM schema_migrations WHERE version = 8;
+      DELETE FROM schema_migrations WHERE version = 9;
       ALTER TABLE projects DROP COLUMN rundown_json;
       PRAGMA user_version = 4;
     `);
@@ -817,7 +818,7 @@ test('automatically migrates v1 share links, trims history and resets project nu
     assert.equal((await fetch(`${baseUrl}/share/${links[0].token}`)).status, 200);
 
     const db = openDatabase(databasePath);
-    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 8);
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 9);
     assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
     db.close();
   }, async (databasePath) => {
@@ -835,6 +836,7 @@ test('automatically migrates v1 share links, trims history and resets project nu
       DELETE FROM schema_migrations WHERE version = 6;
       DELETE FROM schema_migrations WHERE version = 7;
       DELETE FROM schema_migrations WHERE version = 8;
+      DELETE FROM schema_migrations WHERE version = 9;
       ALTER TABLE projects DROP COLUMN rundown_json;
       DROP TABLE project_presence;
       PRAGMA user_version = 1;
@@ -858,7 +860,7 @@ test('migrates legacy gray shot headers to the writing area background', async (
     assert.equal(project.shots[0].headerColor, '#fffdf8');
 
     const db = openDatabase(databasePath);
-    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 8);
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 9);
     assert.equal(db.prepare('SELECT COUNT(*) AS count FROM schema_migrations WHERE version = 3').get().count, 1);
     db.close();
   }, async (databasePath) => {
@@ -877,6 +879,7 @@ test('migrates legacy gray shot headers to the writing area background', async (
     db.prepare('DELETE FROM schema_migrations WHERE version = 6').run();
     db.prepare('DELETE FROM schema_migrations WHERE version = 7').run();
     db.prepare('DELETE FROM schema_migrations WHERE version = 8').run();
+    db.prepare('DELETE FROM schema_migrations WHERE version = 9').run();
     db.exec('ALTER TABLE projects DROP COLUMN rundown_json');
     db.exec('DROP TABLE project_presence');
     db.exec('PRAGMA user_version = 2');
@@ -896,7 +899,7 @@ test('migrates logical shot ids and keeps grouped cards as one rundown unit', as
     assert.deepEqual(project.rundown, { version: 1, days: [] });
 
     const db = openDatabase(databasePath);
-    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 8);
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 9);
     assert.ok(db.prepare('PRAGMA table_info(projects)').all().some((column) => column.name === 'rundown_json'));
     db.close();
   }, async (databasePath) => {
@@ -913,6 +916,7 @@ test('migrates logical shot ids and keeps grouped cards as one rundown unit', as
     db.prepare('DELETE FROM schema_migrations WHERE version = 6').run();
     db.prepare('DELETE FROM schema_migrations WHERE version = 7').run();
     db.prepare('DELETE FROM schema_migrations WHERE version = 8').run();
+    db.prepare('DELETE FROM schema_migrations WHERE version = 9').run();
     db.exec('ALTER TABLE projects DROP COLUMN rundown_json');
     db.exec('PRAGMA user_version = 5');
     db.close();
@@ -946,7 +950,7 @@ test('repairs v6 logical id conflicts and removes groupId while preserving the g
     assert.equal(project.rundown.days[0].items[1].shotUnitId, scheduledAlternateId);
 
     const db = openDatabase(databasePath);
-    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 8);
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 9);
     assert.equal(db.prepare('SELECT rundown_json FROM projects WHERE id = 1').get().rundown_json, rundownJson);
     db.close();
     const backupFiles = readdirSync(path.join(path.dirname(databasePath), 'backups'));
@@ -973,6 +977,7 @@ test('repairs v6 logical id conflicts and removes groupId while preserving the g
       .run(Number(result.lastInsertRowid), adminId, adminId, Date.now(), Date.now());
     db.prepare('DELETE FROM schema_migrations WHERE version = 7').run();
     db.prepare('DELETE FROM schema_migrations WHERE version = 8').run();
+    db.prepare('DELETE FROM schema_migrations WHERE version = 9').run();
     db.exec('PRAGMA user_version = 6');
     db.close();
   });
@@ -1008,7 +1013,7 @@ test('migrates v7 groups to repeated shotUnitId values without rewriting Rundown
     assert.deepEqual(project.rundown.days[0].items.map((item) => item.shotUnitId), [firstGroupId, independentId]);
 
     const db = openDatabase(databasePath);
-    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 8);
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 9);
     assert.equal(db.prepare('SELECT rundown_json FROM projects WHERE id = 1').get().rundown_json, rundownJson);
     const rawShots = JSON.parse(db.prepare('SELECT shots_json FROM projects WHERE id = 1').get().shots_json);
     assert.ok(rawShots.every((shot) => !Object.prototype.hasOwnProperty.call(shot, 'groupId')));
@@ -1039,6 +1044,7 @@ test('migrates v7 groups to repeated shotUnitId values without rewriting Rundown
     db.prepare("INSERT INTO project_members (project_id, user_id, role, created_by_user_id, created_at, updated_at) VALUES (?, ?, 'owner', ?, ?, ?)")
       .run(Number(result.lastInsertRowid), adminId, adminId, Date.now(), Date.now());
     db.prepare('DELETE FROM schema_migrations WHERE version = 8').run();
+    db.prepare('DELETE FROM schema_migrations WHERE version = 9').run();
     db.exec('PRAGMA user_version = 7');
     db.close();
   });
@@ -1052,7 +1058,7 @@ test('migrates an isolated v0 database without changing project or image bytes',
     assert.equal((await projectsResponse.json()).length, 4);
     assert.ok(readFileSync(databasePath).length > 0);
     const db = openDatabase(databasePath);
-    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 8);
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 9);
     assert.equal(db.prepare("SELECT COUNT(*) AS count FROM project_members WHERE role = 'owner'").get().count, 4);
     assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
     db.close();
@@ -1171,5 +1177,67 @@ test('lists member candidates and batches member role updates atomically', async
     const membersAfterRollback = await (await api(baseUrl, admin, `/api/projects/${project.id}/members`)).json();
     assert.equal(membersAfterRollback.find((member) => member.username === 'batch.alpha').role, 'viewer');
     assert.equal(membersAfterRollback.some((member) => member.username === 'batch.missing'), false);
+  });
+});
+
+test('stores user avatars and exposes the editor avatar in locks', async () => {
+  await withServer(async (baseUrl) => {
+    const admin = await login(baseUrl);
+    const adminId = admin.user.id;
+    const avatarBytes = Buffer.from('avatar-image-bytes');
+    const imageDataUrl = `data:image/png;base64,${avatarBytes.toString('base64')}`;
+
+    const upload = await api(baseUrl, admin, '/api/auth/avatar', { method: 'PUT', body: { imageDataUrl } });
+    assert.equal(upload.status, 200, await upload.clone().text());
+    const uploaded = await upload.json();
+    assert.match(uploaded.avatarUrl, new RegExp(`^/api/users/${adminId}/avatar\\?v=\\d+$`));
+
+    const sessionResponse = await api(baseUrl, admin, '/api/auth/session');
+    assert.equal(sessionResponse.status, 200);
+    const session = await sessionResponse.json();
+    assert.equal(session.user.avatarUrl, uploaded.avatarUrl);
+
+    const avatarResponse = await fetch(`${baseUrl}${uploaded.avatarUrl}`, { headers: { Cookie: admin.cookie } });
+    assert.equal(avatarResponse.status, 200);
+    assert.match(avatarResponse.headers.get('content-type'), /image\/png/);
+    assert.equal(avatarResponse.headers.get('x-content-type-options'), 'nosniff');
+    assert.deepEqual(Buffer.from(await avatarResponse.arrayBuffer()), avatarBytes);
+
+    const projectResponse = await api(baseUrl, admin, '/api/projects', { method: 'POST', body: { name: 'Avatar lock project' } });
+    assert.equal(projectResponse.status, 201);
+    const project = await projectResponse.json();
+    const lockResponse = await api(baseUrl, admin, `/api/projects/${project.id}/lock`, { method: 'POST', body: {} });
+    assert.equal(lockResponse.status, 200);
+
+    await createAccount(baseUrl, admin, 'avatar.viewer');
+    const memberResponse = await api(baseUrl, admin, `/api/projects/${project.id}/members`, {
+      method: 'POST', body: { usernames: ['avatar.viewer'], role: 'editor' }
+    });
+    assert.equal(memberResponse.status, 200, await memberResponse.clone().text());
+    const viewer = await activateAccount(baseUrl, 'avatar.viewer');
+
+    const deniedLock = await api(baseUrl, viewer, `/api/projects/${project.id}/lock`, { method: 'POST', body: {} });
+    assert.equal(deniedLock.status, 423);
+    const deniedPayload = await deniedLock.json();
+    assert.equal(deniedPayload.details.avatarUrl, uploaded.avatarUrl);
+
+    const detailResponse = await api(baseUrl, viewer, `/api/projects/${project.id}`);
+    assert.equal(detailResponse.status, 200);
+    const detail = await detailResponse.json();
+    assert.equal(detail.editLock.avatarUrl, uploaded.avatarUrl);
+
+    const invalidUpload = await api(baseUrl, admin, '/api/auth/avatar', {
+      method: 'PUT', body: { imageDataUrl: 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=' }
+    });
+    assert.equal(invalidUpload.status, 400);
+    assert.equal((await invalidUpload.json()).code, 'invalid_avatar');
+
+    const remove = await api(baseUrl, admin, '/api/auth/avatar', { method: 'DELETE' });
+    assert.equal(remove.status, 200);
+    assert.equal((await remove.json()).avatarUrl, '');
+
+    const missingAvatar = await fetch(`${baseUrl}/api/users/${adminId}/avatar`, { headers: { Cookie: admin.cookie } });
+    assert.equal(missingAvatar.status, 404);
+    assert.equal((await missingAvatar.json()).code, 'avatar_not_found');
   });
 });

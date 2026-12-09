@@ -1057,7 +1057,7 @@
 .clipboard-toast {
     position: fixed;
     left: 18px;
-    bottom: 18px;
+    bottom: 76px;
     z-index: 3200;
     pointer-events: none;
     padding: 0.45rem 0.72rem;
@@ -3692,6 +3692,122 @@ body.is-sorting {
     white-space: nowrap;
 }
 
+.account-user-chip {
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+}
+
+.user-avatar {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 2rem;
+    height: 2rem;
+    flex-shrink: 0;
+    overflow: hidden;
+    border-radius: 50%;
+    background: #5f887c;
+    color: #fffdf8;
+    font-size: 0.9rem;
+    font-weight: 800;
+    line-height: 1;
+    text-transform: uppercase;
+    user-select: none;
+}
+
+.user-avatar .user-avatar-initial {
+    position: relative;
+    z-index: 1;
+}
+
+.user-avatar img {
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+}
+
+.user-avatar[data-avatar-tone="0"] { background: #5f887c; }
+.user-avatar[data-avatar-tone="1"] { background: #b7791f; }
+.user-avatar[data-avatar-tone="2"] { background: #3b6fb6; }
+.user-avatar[data-avatar-tone="3"] { background: #b65f68; }
+.user-avatar[data-avatar-tone="4"] { background: #7567a8; }
+.user-avatar[data-avatar-tone="5"] { background: #4d8a8a; }
+
+.account-header-avatar.user-avatar {
+    width: 24px;
+    height: 24px;
+    font-size: 0.72rem;
+}
+
+.account-avatar-section {
+    display: flex;
+    align-items: center;
+    gap: 0.9rem;
+    margin-top: 0.9rem;
+}
+
+.account-avatar-preview {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 64px;
+    height: 64px;
+    flex-shrink: 0;
+}
+
+.account-avatar-preview .user-avatar {
+    width: 64px;
+    height: 64px;
+    font-size: 1.55rem;
+}
+
+.account-avatar-meta {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    gap: 0.15rem;
+}
+
+.account-avatar-name {
+    font-size: 0.98rem;
+    font-weight: 750;
+}
+
+.account-avatar-username {
+    color: var(--text-muted);
+    font-size: 0.78rem;
+}
+
+.account-avatar-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.45rem;
+    margin-top: 0.35rem;
+}
+
+.avatar-hint {
+    margin-top: 0.7rem;
+    color: var(--text-muted);
+    font-size: 0.78rem;
+}
+
+.avatar-message {
+    min-height: 1.2em;
+    margin-top: 0.35rem;
+    color: var(--text-muted);
+    font-size: 0.8rem;
+}
+
+.avatar-message[data-state="error"] {
+    color: var(--danger-color);
+}
+
 .connection-mode {
     color: var(--text-muted);
     font-size: 0.78rem;
@@ -3797,10 +3913,13 @@ body.is-sorting {
 
 .edit-lock-banner {
     position: fixed;
-    top: 1rem;
-    right: calc(50% + var(--desktop-content-width) / 2 + 16px);
+    left: 16px;
+    bottom: 16px;
+    top: auto;
+    right: auto;
     z-index: 120;
-    width: min(176px, calc((100vw - var(--desktop-content-width)) / 2 - 28px));
+    width: auto;
+    max-width: min(360px, calc((100vw - var(--desktop-content-width)) / 2 - 28px));
     margin: 0;
     padding: 0.72rem 0.8rem;
     display: flex;
@@ -3841,13 +3960,27 @@ body.is-sorting {
 
 .edit-lock-main {
     display: flex;
-    flex-direction: column;
-    gap: 0.35rem;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.45rem;
+}
+
+.edit-lock-avatar.user-avatar {
+    width: 28px;
+    height: 28px;
+    font-size: 0.78rem;
 }
 
 .edit-lock-message {
     font-weight: 700;
     word-break: break-word;
+}
+
+.edit-lock-name,
+.edit-lock-state,
+.edit-lock-detail {
+    font-weight: inherit;
 }
 
 .edit-lock-banner .save-status-indicator {
@@ -3900,13 +4033,59 @@ body.is-sorting {
     .edit-lock-banner.has-actions {
         border-radius: var(--radius-md);
         padding: 0.58rem 0.85rem;
+        flex-wrap: wrap;
     }
 
     .edit-lock-main {
         flex-direction: row;
-        flex-wrap: wrap;
+        flex-wrap: nowrap;
         align-items: center;
-        gap: 0.4rem 0.55rem;
+        min-width: 0;
+        gap: 0.4rem;
+    }
+
+    .edit-lock-avatar.user-avatar {
+        width: 24px;
+        height: 24px;
+        font-size: 0.72rem;
+    }
+
+    .edit-lock-banner.has-editor[data-tone="editing"] .edit-lock-name,
+    .edit-lock-banner.has-editor[data-tone="locked"] .edit-lock-name,
+    .edit-lock-banner.has-editor[data-tone="readonly"] .edit-lock-name,
+    .edit-lock-banner.has-editor[data-tone="editing"] .edit-lock-detail,
+    .edit-lock-banner.has-editor[data-tone="locked"] .edit-lock-detail,
+    .edit-lock-banner.has-editor[data-tone="readonly"] .edit-lock-detail {
+        display: none;
+    }
+
+    .edit-lock-banner.has-editor .save-status-indicator:not([data-state="error"]) {
+        display: none;
+    }
+
+    .edit-lock-banner.has-editor.has-save-status .edit-lock-message::after {
+        content: none;
+    }
+
+    .edit-lock-banner.has-editor.has-save-status .edit-lock-avatar::after {
+        content: '';
+        position: absolute;
+        right: 1px;
+        bottom: 1px;
+        z-index: 3;
+        width: 0.42rem;
+        height: 0.42rem;
+        border-radius: 50%;
+        border: 1.5px solid var(--card-bg);
+        background: #62a875;
+    }
+
+    .edit-lock-banner.has-editor[data-save-state="saving"] .edit-lock-avatar::after {
+        background: #d3a846;
+    }
+
+    .edit-lock-banner.has-editor[data-save-state="error"] .edit-lock-avatar::after {
+        background: #dc4f43;
     }
 
     .edit-lock-banner.has-save-status .edit-lock-message::after {
@@ -3927,7 +4106,7 @@ body.is-sorting {
     }
 
     .clipboard-toast {
-        bottom: 64px;
+        bottom: 76px;
     }
 }
 
@@ -4721,6 +4900,10 @@ body.is-sorting {
     .auth-card,
     .app-dialog {
         box-shadow: 7px 7px 0 #0b0c0a;
+    }
+
+    .user-avatar {
+        box-shadow: 0 0 0 1px #d5cfc2;
     }
 
     .edit-lock-banner {
