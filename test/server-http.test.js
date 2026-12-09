@@ -138,7 +138,7 @@ test('serves hardened frontend and health endpoint without leaking the database 
     const healthResponse = await fetch(`${baseUrl}/api/health`);
     assert.equal(healthResponse.status, 200);
     const health = await healthResponse.json();
-    assert.deepEqual(health, { ok: true, service: 'card-storyboard', schemaVersion: 9 });
+    assert.deepEqual(health, { ok: true, service: 'card-storyboard', schemaVersion: 10 });
     assert.equal(healthResponse.headers.get('x-frame-options'), 'DENY');
     assert.match(healthResponse.headers.get('content-security-policy'), /default-src 'self'/);
 
@@ -773,7 +773,7 @@ test('migrates v4 project presence to per-browser-tab records', async () => {
     assert.deepEqual((await (await api(baseUrl, admin, '/api/admin/project-presence')).json()).userIds, [admin.user.id]);
 
     const db = openDatabase(databasePath);
-    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 9);
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 10);
     assert.ok(db.prepare('PRAGMA table_info(project_presence)').all().some((column) => column.name === 'presence_id'));
     db.close();
   }, async (databasePath) => {
@@ -796,6 +796,7 @@ test('migrates v4 project presence to per-browser-tab records', async () => {
       DELETE FROM schema_migrations WHERE version = 7;
       DELETE FROM schema_migrations WHERE version = 8;
       DELETE FROM schema_migrations WHERE version = 9;
+      DELETE FROM schema_migrations WHERE version = 10;
       ALTER TABLE projects DROP COLUMN rundown_json;
       PRAGMA user_version = 4;
     `);
@@ -818,7 +819,7 @@ test('automatically migrates v1 share links, trims history and resets project nu
     assert.equal((await fetch(`${baseUrl}/share/${links[0].token}`)).status, 200);
 
     const db = openDatabase(databasePath);
-    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 9);
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 10);
     assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
     db.close();
   }, async (databasePath) => {
@@ -837,6 +838,7 @@ test('automatically migrates v1 share links, trims history and resets project nu
       DELETE FROM schema_migrations WHERE version = 7;
       DELETE FROM schema_migrations WHERE version = 8;
       DELETE FROM schema_migrations WHERE version = 9;
+      DELETE FROM schema_migrations WHERE version = 10;
       ALTER TABLE projects DROP COLUMN rundown_json;
       DROP TABLE project_presence;
       PRAGMA user_version = 1;
@@ -860,7 +862,7 @@ test('migrates legacy gray shot headers to the writing area background', async (
     assert.equal(project.shots[0].headerColor, '#fffdf8');
 
     const db = openDatabase(databasePath);
-    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 9);
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 10);
     assert.equal(db.prepare('SELECT COUNT(*) AS count FROM schema_migrations WHERE version = 3').get().count, 1);
     db.close();
   }, async (databasePath) => {
@@ -880,6 +882,7 @@ test('migrates legacy gray shot headers to the writing area background', async (
     db.prepare('DELETE FROM schema_migrations WHERE version = 7').run();
     db.prepare('DELETE FROM schema_migrations WHERE version = 8').run();
     db.prepare('DELETE FROM schema_migrations WHERE version = 9').run();
+    db.prepare('DELETE FROM schema_migrations WHERE version = 10').run();
     db.exec('ALTER TABLE projects DROP COLUMN rundown_json');
     db.exec('DROP TABLE project_presence');
     db.exec('PRAGMA user_version = 2');
@@ -899,7 +902,7 @@ test('migrates logical shot ids and keeps grouped cards as one rundown unit', as
     assert.deepEqual(project.rundown, { version: 1, days: [] });
 
     const db = openDatabase(databasePath);
-    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 9);
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 10);
     assert.ok(db.prepare('PRAGMA table_info(projects)').all().some((column) => column.name === 'rundown_json'));
     db.close();
   }, async (databasePath) => {
@@ -917,6 +920,7 @@ test('migrates logical shot ids and keeps grouped cards as one rundown unit', as
     db.prepare('DELETE FROM schema_migrations WHERE version = 7').run();
     db.prepare('DELETE FROM schema_migrations WHERE version = 8').run();
     db.prepare('DELETE FROM schema_migrations WHERE version = 9').run();
+    db.prepare('DELETE FROM schema_migrations WHERE version = 10').run();
     db.exec('ALTER TABLE projects DROP COLUMN rundown_json');
     db.exec('PRAGMA user_version = 5');
     db.close();
@@ -950,7 +954,7 @@ test('repairs v6 logical id conflicts and removes groupId while preserving the g
     assert.equal(project.rundown.days[0].items[1].shotUnitId, scheduledAlternateId);
 
     const db = openDatabase(databasePath);
-    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 9);
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 10);
     assert.equal(db.prepare('SELECT rundown_json FROM projects WHERE id = 1').get().rundown_json, rundownJson);
     db.close();
     const backupFiles = readdirSync(path.join(path.dirname(databasePath), 'backups'));
@@ -978,6 +982,7 @@ test('repairs v6 logical id conflicts and removes groupId while preserving the g
     db.prepare('DELETE FROM schema_migrations WHERE version = 7').run();
     db.prepare('DELETE FROM schema_migrations WHERE version = 8').run();
     db.prepare('DELETE FROM schema_migrations WHERE version = 9').run();
+    db.prepare('DELETE FROM schema_migrations WHERE version = 10').run();
     db.exec('PRAGMA user_version = 6');
     db.close();
   });
@@ -1013,7 +1018,7 @@ test('migrates v7 groups to repeated shotUnitId values without rewriting Rundown
     assert.deepEqual(project.rundown.days[0].items.map((item) => item.shotUnitId), [firstGroupId, independentId]);
 
     const db = openDatabase(databasePath);
-    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 9);
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 10);
     assert.equal(db.prepare('SELECT rundown_json FROM projects WHERE id = 1').get().rundown_json, rundownJson);
     const rawShots = JSON.parse(db.prepare('SELECT shots_json FROM projects WHERE id = 1').get().shots_json);
     assert.ok(rawShots.every((shot) => !Object.prototype.hasOwnProperty.call(shot, 'groupId')));
@@ -1045,6 +1050,7 @@ test('migrates v7 groups to repeated shotUnitId values without rewriting Rundown
       .run(Number(result.lastInsertRowid), adminId, adminId, Date.now(), Date.now());
     db.prepare('DELETE FROM schema_migrations WHERE version = 8').run();
     db.prepare('DELETE FROM schema_migrations WHERE version = 9').run();
+    db.prepare('DELETE FROM schema_migrations WHERE version = 10').run();
     db.exec('PRAGMA user_version = 7');
     db.close();
   });
@@ -1058,7 +1064,7 @@ test('migrates an isolated v0 database without changing project or image bytes',
     assert.equal((await projectsResponse.json()).length, 4);
     assert.ok(readFileSync(databasePath).length > 0);
     const db = openDatabase(databasePath);
-    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 9);
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 10);
     assert.equal(db.prepare("SELECT COUNT(*) AS count FROM project_members WHERE role = 'owner'").get().count, 4);
     assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
     db.close();
@@ -1239,5 +1245,277 @@ test('stores user avatars and exposes the editor avatar in locks', async () => {
     const missingAvatar = await fetch(`${baseUrl}/api/users/${adminId}/avatar`, { headers: { Cookie: admin.cookie } });
     assert.equal(missingAvatar.status, 404);
     assert.equal((await missingAvatar.json()).code, 'avatar_not_found');
+  });
+});
+
+async function createEditorProject(baseUrl, { projectName, usernames }) {
+  const admin = await login(baseUrl);
+  for (const username of usernames) await createAccount(baseUrl, admin, username);
+  const project = await (await api(baseUrl, admin, '/api/projects', {
+    method: 'POST', body: { name: projectName }
+  })).json();
+  const membersResponse = await api(baseUrl, admin, `/api/projects/${project.id}/members`, {
+    method: 'POST', body: { usernames, role: 'editor' }
+  });
+  assert.equal(membersResponse.status, 200, await membersResponse.clone().text());
+  const accounts = {};
+  for (const username of usernames) accounts[username] = await activateAccount(baseUrl, username);
+  return { admin, project, accounts };
+}
+
+test('keeps concurrent edits from two collaborators on different cards', async () => {
+  await withServer(async (baseUrl) => {
+    const { project, accounts } = await createEditorProject(baseUrl, {
+      projectName: 'Concurrent cards',
+      usernames: ['collab.one', 'collab.two']
+    });
+    const one = accounts['collab.one'];
+    const two = accounts['collab.two'];
+    const clientOne = 'collab-one-client-1111';
+    const clientTwo = 'collab-two-client-2222';
+
+    const lockOne = await api(baseUrl, one, `/api/projects/${project.id}/item-locks`, {
+      method: 'POST', body: { itemKey: 'card:card-a', clientId: clientOne }
+    });
+    assert.equal(lockOne.status, 200, await lockOne.clone().text());
+    const lockTwo = await api(baseUrl, two, `/api/projects/${project.id}/item-locks`, {
+      method: 'POST', body: { itemKey: 'card:card-b', clientId: clientTwo }
+    });
+    assert.equal(lockTwo.status, 200, await lockTwo.clone().text());
+
+    const saveOne = await api(baseUrl, one, `/api/projects/${project.id}/ops`, {
+      method: 'PATCH', body: { clientId: clientOne, ops: [{ type: 'upsert-item', item: { cardId: 'card-a', action: 'A 写入' } }] }
+    });
+    assert.equal(saveOne.status, 200, await saveOne.clone().text());
+    assert.equal((await saveOne.json()).project.shots.length, 1);
+
+    const saveTwo = await api(baseUrl, two, `/api/projects/${project.id}/ops`, {
+      method: 'PATCH', body: { clientId: clientTwo, ops: [{ type: 'upsert-item', item: { cardId: 'card-b', action: 'B 写入' } }] }
+    });
+    assert.equal(saveTwo.status, 200, await saveTwo.clone().text());
+
+    const detail = await (await api(baseUrl, one, `/api/projects/${project.id}?clientId=${clientOne}`)).json();
+    assert.deepEqual(detail.shots.map((shot) => shot.cardId), ['card-a', 'card-b']);
+    assert.equal(detail.shots[0].action, 'A 写入');
+    assert.equal(detail.shots[1].action, 'B 写入');
+    assert.equal(detail.itemLocks.length, 2);
+    assert.ok(detail.itemLocks.every((lock) => lock.isMine === (lock.clientId === clientOne)));
+  });
+});
+
+test('rejects foreign item locks and allows forced takeover of a single card', async () => {
+  await withServer(async (baseUrl) => {
+    const { admin, project, accounts } = await createEditorProject(baseUrl, {
+      projectName: 'Item lock ownership',
+      usernames: ['lock.one', 'lock.two']
+    });
+    const one = accounts['lock.one'];
+    const two = accounts['lock.two'];
+    const avatarBytes = Buffer.from('lock-avatar-bytes');
+    const avatarUpload = await api(baseUrl, one, '/api/auth/avatar', {
+      method: 'PUT', body: { imageDataUrl: `data:image/png;base64,${avatarBytes.toString('base64')}` }
+    });
+    assert.equal(avatarUpload.status, 200, await avatarUpload.clone().text());
+    const avatarUrl = (await avatarUpload.json()).avatarUrl;
+    const clientOne = 'lock-one-client-111111';
+    const clientTwo = 'lock-two-client-222222';
+    const adminClient = 'lock-admin-client-333333';
+
+    const seeded = await api(baseUrl, one, `/api/projects/${project.id}/ops`, {
+      method: 'PATCH', body: { clientId: clientOne, ops: [{ type: 'upsert-item', item: { cardId: 'card-a', action: 'A 初始' } }] }
+    });
+    assert.equal(seeded.status, 200, await seeded.clone().text());
+
+    const held = await api(baseUrl, one, `/api/projects/${project.id}/item-locks`, {
+      method: 'POST', body: { itemKey: 'card:card-a', clientId: clientOne }
+    });
+    assert.equal(held.status, 200, await held.clone().text());
+
+    const denied = await api(baseUrl, two, `/api/projects/${project.id}/item-locks`, {
+      method: 'POST', body: { itemKey: 'card:card-a', clientId: clientTwo }
+    });
+    assert.equal(denied.status, 423);
+    const deniedPayload = await denied.json();
+    assert.equal(deniedPayload.code, 'item_locked');
+    assert.equal(deniedPayload.details.displayName, 'LOCK.ONE');
+    assert.equal(deniedPayload.details.avatarUrl, avatarUrl);
+
+    const deniedOps = await api(baseUrl, two, `/api/projects/${project.id}/ops`, {
+      method: 'PATCH', body: { clientId: clientTwo, ops: [{ type: 'upsert-item', item: { cardId: 'card-a', action: 'B 覆盖' } }] }
+    });
+    assert.equal(deniedOps.status, 423);
+    const deniedOpsPayload = await deniedOps.json();
+    assert.equal(deniedOpsPayload.code, 'item_locked');
+    assert.equal(deniedOpsPayload.details.displayName, 'LOCK.ONE');
+    assert.equal(deniedOpsPayload.details.avatarUrl, avatarUrl);
+
+    const release = await api(baseUrl, one, `/api/projects/${project.id}/item-locks`, {
+      method: 'DELETE', body: { itemKey: 'card:card-a', clientId: clientOne }
+    });
+    assert.equal(release.status, 200);
+    assert.deepEqual((await release.json()).itemLocks, []);
+
+    const acquired = await api(baseUrl, two, `/api/projects/${project.id}/item-locks`, {
+      method: 'POST', body: { itemKey: 'card:card-a', clientId: clientTwo }
+    });
+    assert.equal(acquired.status, 200, await acquired.clone().text());
+    const savedByTwo = await api(baseUrl, two, `/api/projects/${project.id}/ops`, {
+      method: 'PATCH', body: { clientId: clientTwo, ops: [{ type: 'upsert-item', item: { cardId: 'card-a', action: 'B 保存' } }] }
+    });
+    assert.equal(savedByTwo.status, 200, await savedByTwo.clone().text());
+    assert.equal((await savedByTwo.json()).project.shots[0].action, 'B 保存');
+
+    const heldByTwo = await api(baseUrl, two, `/api/projects/${project.id}/item-locks`, {
+      method: 'POST', body: { itemKey: 'card:card-a', clientId: clientTwo }
+    });
+    assert.equal(heldByTwo.status, 200);
+    const adminDenied = await api(baseUrl, admin, `/api/projects/${project.id}/item-locks`, {
+      method: 'POST', body: { itemKey: 'card:card-a', clientId: adminClient }
+    });
+    assert.equal(adminDenied.status, 423);
+    const adminForced = await api(baseUrl, admin, `/api/projects/${project.id}/item-locks`, {
+      method: 'POST', body: { itemKey: 'card:card-a', clientId: adminClient, force: true }
+    });
+    assert.equal(adminForced.status, 200, await adminForced.clone().text());
+    const forcedPayload = await adminForced.json();
+    assert.equal(forcedPayload.lock.clientId, adminClient);
+    assert.equal(forcedPayload.lock.isMine, true);
+  });
+});
+
+test('preserves concurrently created cards during a reorder', async () => {
+  await withServer(async (baseUrl) => {
+    const { admin, project, accounts } = await createEditorProject(baseUrl, {
+      projectName: 'Concurrent reorder',
+      usernames: ['reorder.one']
+    });
+    const editor = accounts['reorder.one'];
+    const adminClient = 'reorder-admin-client-111';
+    const editorClient = 'reorder-editor-client-222';
+
+    const seeded = await api(baseUrl, admin, `/api/projects/${project.id}/ops`, {
+      method: 'PATCH',
+      body: {
+        clientId: adminClient,
+        ops: [
+          { type: 'upsert-item', item: { cardId: 'card-a', action: 'A' } },
+          { type: 'upsert-item', item: { cardId: 'card-b', action: 'B' } }
+        ]
+      }
+    });
+    assert.equal(seeded.status, 200, await seeded.clone().text());
+
+    const concurrentCard = await api(baseUrl, editor, `/api/projects/${project.id}/ops`, {
+      method: 'PATCH',
+      body: {
+        clientId: editorClient,
+        ops: [{ type: 'upsert-item', item: { cardId: 'card-c', action: 'C 并发新建' }, afterCardId: 'card-b' }]
+      }
+    });
+    assert.equal(concurrentCard.status, 200, await concurrentCard.clone().text());
+
+    const orderLock = await api(baseUrl, admin, `/api/projects/${project.id}/item-locks`, {
+      method: 'POST', body: { itemKey: 'order', clientId: adminClient }
+    });
+    assert.equal(orderLock.status, 200, await orderLock.clone().text());
+
+    const reorder = await api(baseUrl, admin, `/api/projects/${project.id}/ops`, {
+      method: 'PATCH',
+      body: { clientId: adminClient, ops: [{ type: 'reorder-items', orderedCardIds: ['card-b', 'card-a'] }] }
+    });
+    assert.equal(reorder.status, 200, await reorder.clone().text());
+
+    const detail = await (await api(baseUrl, admin, `/api/projects/${project.id}`)).json();
+    assert.deepEqual(detail.shots.map((shot) => shot.cardId).sort(), ['card-a', 'card-b', 'card-c']);
+    const orderedIds = detail.shots.map((shot) => shot.cardId);
+    assert.equal(orderedIds.indexOf('card-c'), orderedIds.indexOf('card-b') + 1);
+    assert.equal(detail.shots.find((shot) => shot.cardId === 'card-c').action, 'C 并发新建');
+  });
+});
+
+test('streams collaborative events over SSE and shuts down cleanly', async () => {
+  await withServer(async (baseUrl, _databasePath, application) => {
+    const admin = await login(baseUrl);
+    const project = await (await api(baseUrl, admin, '/api/projects', {
+      method: 'POST', body: { name: 'SSE project' }
+    })).json();
+    const clientId = 'sse-client-aaaa1111';
+    const controller = new AbortController();
+    const response = await fetch(`${baseUrl}/api/projects/${project.id}/events?clientId=${clientId}`, {
+      headers: { Cookie: admin.cookie, Accept: 'text/event-stream' },
+      signal: controller.signal
+    });
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get('content-type'), /text\/event-stream/);
+    assert.equal(response.headers.get('cache-control'), 'no-cache, no-transform');
+    assert.equal(response.headers.get('x-accel-buffering'), 'no');
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    const events = [];
+    let buffer = '';
+    function drainBuffer() {
+      let boundary;
+      while ((boundary = buffer.indexOf('\n\n')) >= 0) {
+        const raw = buffer.slice(0, boundary);
+        buffer = buffer.slice(boundary + 2);
+        let eventName = '';
+        const dataLines = [];
+        for (const line of raw.split('\n')) {
+          if (line.startsWith('event:')) eventName = line.slice(6).trim();
+          else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
+        }
+        if (eventName) events.push({ event: eventName, data: dataLines.length ? JSON.parse(dataLines.join('\n')) : null });
+      }
+    }
+    async function waitForEvent(eventName, timeoutMs = 4000) {
+      const deadline = Date.now() + timeoutMs;
+      const readWithTimeout = (remaining) => new Promise((resolve) => {
+        const timer = setTimeout(() => resolve({ timedOut: true }), Math.max(1, remaining));
+        reader.read().then(
+          (result) => { clearTimeout(timer); resolve(result); },
+          (error) => { clearTimeout(timer); resolve({ error }); }
+        );
+      });
+      while (Date.now() < deadline) {
+        drainBuffer();
+        if (events.some((event) => event.event === eventName)) return;
+        const read = await readWithTimeout(deadline - Date.now());
+        if (read.timedOut || read.done || read.error) break;
+        buffer += decoder.decode(read.value, { stream: true });
+      }
+      drainBuffer();
+      throw new Error(`Timed out waiting for ${eventName}; saw ${events.map((event) => event.event).join(',')}`);
+    }
+
+    await waitForEvent('init');
+    const initEvent = events.find((event) => event.event === 'init');
+    assert.equal(initEvent.data.version, project.version);
+    assert.ok(initEvent.data.collaborators.some((member) => member.userId === admin.user.id && member.clientCount === 1));
+    assert.deepEqual(initEvent.data.itemLocks, []);
+
+    const lockResponse = await api(baseUrl, admin, `/api/projects/${project.id}/item-locks`, {
+      method: 'POST', body: { itemKey: 'meta', clientId }
+    });
+    assert.equal(lockResponse.status, 200, await lockResponse.clone().text());
+    await waitForEvent('locks');
+    const locksEvent = events.filter((event) => event.event === 'locks').pop();
+    assert.ok(locksEvent.data.itemLocks.some((lock) => lock.itemKey === 'meta' && lock.isMine));
+
+    const opsResponse = await api(baseUrl, admin, `/api/projects/${project.id}/ops`, {
+      method: 'PATCH', body: { clientId, ops: [{ type: 'update-meta', name: 'SSE renamed' }] }
+    });
+    assert.equal(opsResponse.status, 200, await opsResponse.clone().text());
+    await waitForEvent('project-updated');
+    const updateEvent = events.filter((event) => event.event === 'project-updated').pop();
+    assert.equal(updateEvent.data.actorUserId, admin.user.id);
+    assert.equal(updateEvent.data.actorClientId, clientId);
+    assert.equal(updateEvent.data.project.name, 'SSE renamed');
+
+    controller.abort();
+    try { await reader.cancel(); } catch (error) { /* stream already aborted */ }
+    const started = Date.now();
+    await application.close();
+    assert.ok(Date.now() - started < 2000, 'server.close() should resolve immediately after SSE clients disconnect');
   });
 });

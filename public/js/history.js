@@ -214,6 +214,38 @@ export function createProjectHistory(options = {}) {
         }
     }
 
+    function peekUndo(activeView = 'editor') {
+        if (!canUndo(activeView)) {
+            return null;
+        }
+        const previousEntry = past[past.length - 1];
+        if (!previousEntry) {
+            return null;
+        }
+        return {
+            previousSnapshot: clone(present.snapshot),
+            snapshot: clone(previousEntry.snapshot),
+            label: present.label,
+            view: present.view
+        };
+    }
+
+    function peekRedo(activeView = 'editor') {
+        if (!canRedo(activeView)) {
+            return null;
+        }
+        const nextEntry = future[future.length - 1];
+        if (!nextEntry) {
+            return null;
+        }
+        return {
+            previousSnapshot: clone(present.snapshot),
+            snapshot: clone(nextEntry.snapshot),
+            label: nextEntry.label,
+            view: nextEntry.view
+        };
+    }
+
     function undo(activeView = 'editor') {
         if (!canUndo(activeView)) {
             return null;
@@ -226,6 +258,7 @@ export function createProjectHistory(options = {}) {
         notify();
         return {
             snapshot: clone(present.snapshot),
+            previousSnapshot: clone(undoneEntry.snapshot),
             label: undoneEntry.label,
             view: undoneEntry.view
         };
@@ -235,6 +268,7 @@ export function createProjectHistory(options = {}) {
         if (!canRedo(activeView)) {
             return null;
         }
+        const previousPresent = present;
         const redoneEntry = future.pop();
         past.push(present);
         if (past.length > maxDepth) {
@@ -245,6 +279,7 @@ export function createProjectHistory(options = {}) {
         notify();
         return {
             snapshot: clone(present.snapshot),
+            previousSnapshot: clone(previousPresent.snapshot),
             label: redoneEntry.label,
             view: redoneEntry.view
         };
@@ -260,6 +295,8 @@ export function createProjectHistory(options = {}) {
         runTransaction,
         undo,
         redo,
+        peekUndo,
+        peekRedo,
         canUndo,
         canRedo,
         getState,

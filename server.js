@@ -27,6 +27,7 @@ const {
   assertCurrentSchema,
   collectRundownShotUnitIds,
   collectDataFingerprint,
+  ensureCardIds,
   migrateDatabase,
   normalizeSingleIdShotUnits,
   openDatabase,
@@ -58,6 +59,7 @@ const PROJECT_PRESENCE_MS = 30000;
 const SESSION_IDLE_MS = 12 * 60 * 60 * 1000;
 const SESSION_ABSOLUTE_MS = 7 * 24 * 60 * 60 * 1000;
 const EDIT_LOCK_MS = 60 * 1000;
+const ITEM_LOCK_MS = 30 * 1000;
 const IMAGE_ID_PATTERN = /^[A-Za-z0-9_-]{1,100}$/;
 const STABLE_ID_PATTERN = /^[A-Za-z0-9_-]{1,100}$/;
 const RUNDOWN_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
@@ -171,6 +173,24 @@ function normalizeImageId(value) {
 function normalizePresenceId(value) {
   const id = String(value || '').trim();
   return /^[a-zA-Z0-9_-]{16,80}$/.test(id) ? id : null;
+}
+
+function normalizeItemKey(value) {
+  const key = typeof value === 'string' ? value.trim() : '';
+  if (key === 'meta' || key === 'rundown' || key === 'order') return key;
+  const match = /^card:([A-Za-z0-9_-]{1,100})$/.exec(key);
+  return match ? key : null;
+}
+
+function sanitizeOpsForBroadcast(value) {
+  if (typeof value === 'string') return value.startsWith('data:') ? '[omitted]' : value;
+  if (Array.isArray(value)) return value.map(sanitizeOpsForBroadcast);
+  if (value && typeof value === 'object') {
+    const result = {};
+    Object.keys(value).forEach((key) => { result[key] = sanitizeOpsForBroadcast(value[key]); });
+    return result;
+  }
+  return value;
 }
 
 function buildImageUrl(projectId, imageId) {
@@ -396,12 +416,14 @@ function createStoryboardStore(databasePath) {
   function revokeSession(sessionId) {
     db.prepare('UPDATE user_sessions SET revoked_at = COALESCE(revoked_at, ?) WHERE id = ?').run(Date.now(), sessionId);
     db.prepare('DELETE FROM project_edit_locks WHERE session_id = ?').run(sessionId);
+    db.prepare('DELETE FROM project_item_locks WHERE session_id = ?').run(sessionId);
   }
 
   function revokeUserSessions(userId) {
     const now = Date.now();
     db.prepare('UPDATE user_sessions SET revoked_at = COALESCE(revoked_at, ?) WHERE user_id = ?').run(now, userId);
     db.prepare('DELETE FROM project_edit_locks WHERE user_id = ?').run(userId);
+    db.prepare('DELETE FROM project_item_locks WHERE user_id = ?').run(userId);
   }
 
   function getProjectAccess(projectId, user) {
@@ -511,7 +533,7 @@ function createStoryboardStore(databasePath) {
     listImageIdsStmt.all(projectId).forEach(({ image_id: imageId }) => {
       if (!referenced.has(imageId)) deleteImageStmt.run(projectId, imageId);
     });
-    return ensureLogicalShotUnitIds(normalized, preferredUnitIds);
+    return ensureCardIds(ensureLogicalShotUnitIds(normalized, preferredUnitIds)).shots;
   }
 
   function getLockRow(projectId) {
@@ -619,6 +641,282 @@ function createStoryboardStore(databasePath) {
     if (validateLease(projectId, session, rawLease)) db.prepare('DELETE FROM project_edit_locks WHERE project_id = ?').run(projectId);
   }
 
+  function publicItemLock(row, clientId = '') {
+    return {
+      itemKey: row.item_key,
+      userId: row.user_id,
+      username: row.username,
+      displayName: row.display_name,
+      avatarUrl: buildAvatarUrl(row.user_id, row.avatar_updated_at),
+      clientId: row.client_id,
+      isMine: Boolean(clientId && row.client_id === clientId),
+      acquiredAt: row.acquired_at,
+      heartbeatAt: row.heartbeat_at,
+      expiresAt: row.expires_at
+    };
+  }
+
+  function selectItemLocks(projectId, clientId = '') {
+    const now = Date.now();
+    return db.prepare(`
+      SELECT l.*, u.username, u.display_name, u.avatar_updated_at
+      FROM project_item_locks l JOIN users u ON u.id = l.user_id
+      WHERE l.project_id = ? AND l.expires_at > ?
+      ORDER BY l.acquired_at ASC, l.item_key ASC
+    `).all(projectId, now).map((row) => publicItemLock(row, clientId));
+  }
+
+  function listItemLocks(projectId, user, clientId = '') {
+    requireProjectAccess(projectId, user, 'view');
+    db.prepare('DELETE FROM project_item_locks WHERE project_id = ? AND expires_at <= ?').run(projectId, Date.now());
+    return selectItemLocks(projectId, clientId);
+  }
+
+  function acquireItemLock(projectId, user, session, { itemKey, clientId, force = false } = {}) {
+    const project = requireProjectAccess(projectId, user, 'edit');
+    const normalizedKey = normalizeItemKey(itemKey);
+    if (!normalizedKey) throw new HttpError(400, 'Item key is invalid', 'invalid_item_key');
+    const normalizedClientId = normalizePresenceId(clientId);
+    if (!normalizedClientId) throw new HttpError(400, 'Project presence id is invalid', 'invalid_presence_id');
+    const capabilities = roleCapabilities(project.access_role, user.isAdmin);
+    let lockRow = null;
+    transaction(() => {
+      const now = Date.now();
+      db.prepare('DELETE FROM project_item_locks WHERE project_id = ? AND expires_at <= ?').run(projectId, now);
+      const existing = db.prepare(`
+        SELECT l.*, u.username, u.display_name, u.avatar_updated_at
+        FROM project_item_locks l JOIN users u ON u.id = l.user_id
+        WHERE l.project_id = ? AND l.item_key = ?
+      `).get(projectId, normalizedKey) || null;
+      if (existing && existing.client_id !== normalizedClientId) {
+        if (!force || !capabilities.canForceLock) {
+          throw new HttpError(423, 'Item is being edited by another user', 'item_locked', publicItemLock(existing, normalizedClientId));
+        }
+        audit('item_lock_forced', {
+          actorUserId: user.id,
+          projectId,
+          metadata: { itemKey: normalizedKey, previousUserId: existing.user_id, previousClientId: existing.client_id }
+        });
+      }
+      const expiresAt = now + ITEM_LOCK_MS;
+      db.prepare(`
+        INSERT INTO project_item_locks (project_id, item_key, user_id, session_id, client_id, acquired_at, heartbeat_at, expires_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT (project_id, item_key) DO UPDATE SET
+          user_id = excluded.user_id, session_id = excluded.session_id, client_id = excluded.client_id,
+          acquired_at = excluded.acquired_at, heartbeat_at = excluded.heartbeat_at, expires_at = excluded.expires_at
+      `).run(projectId, normalizedKey, user.id, session.id, normalizedClientId, now, now, expiresAt);
+      lockRow = db.prepare(`
+        SELECT l.*, u.username, u.display_name, u.avatar_updated_at
+        FROM project_item_locks l JOIN users u ON u.id = l.user_id
+        WHERE l.project_id = ? AND l.item_key = ?
+      `).get(projectId, normalizedKey) || null;
+    });
+    return { lock: publicItemLock(lockRow, normalizedClientId), itemLocks: listItemLocks(projectId, user, normalizedClientId) };
+  }
+
+  function heartbeatItemLocks(projectId, user, session, { clientId, itemKeys = null } = {}) {
+    requireProjectAccess(projectId, user, 'edit');
+    const normalizedClientId = normalizePresenceId(clientId);
+    if (!normalizedClientId) throw new HttpError(400, 'Project presence id is invalid', 'invalid_presence_id');
+    const now = Date.now();
+    const expiresAt = now + ITEM_LOCK_MS;
+    transaction(() => {
+      db.prepare('DELETE FROM project_item_locks WHERE project_id = ? AND expires_at <= ?').run(projectId, now);
+      if (Array.isArray(itemKeys)) {
+        const normalizedKeys = Array.from(new Set(itemKeys.map((key) => normalizeItemKey(key)).filter(Boolean)));
+        const updateStmt = db.prepare('UPDATE project_item_locks SET heartbeat_at = ?, expires_at = ? WHERE project_id = ? AND session_id = ? AND client_id = ? AND item_key = ?');
+        normalizedKeys.forEach((key) => updateStmt.run(now, expiresAt, projectId, session.id, normalizedClientId, key));
+        return;
+      }
+      db.prepare('UPDATE project_item_locks SET heartbeat_at = ?, expires_at = ? WHERE project_id = ? AND session_id = ? AND client_id = ?')
+        .run(now, expiresAt, projectId, session.id, normalizedClientId);
+    });
+    return { expiresAt, itemLocks: listItemLocks(projectId, user, normalizedClientId) };
+  }
+
+  function releaseItemLock(projectId, user, session, { itemKey = '', clientId } = {}) {
+    const normalizedClientId = normalizePresenceId(clientId);
+    if (!normalizedClientId) throw new HttpError(400, 'Project presence id is invalid', 'invalid_presence_id');
+    const normalizedKey = itemKey ? normalizeItemKey(itemKey) : '';
+    if (itemKey && !normalizedKey) throw new HttpError(400, 'Item key is invalid', 'invalid_item_key');
+    if (normalizedKey) {
+      db.prepare('DELETE FROM project_item_locks WHERE project_id = ? AND session_id = ? AND client_id = ? AND item_key = ?')
+        .run(projectId, session.id, normalizedClientId, normalizedKey);
+    } else {
+      db.prepare('DELETE FROM project_item_locks WHERE project_id = ? AND session_id = ? AND client_id = ?')
+        .run(projectId, session.id, normalizedClientId);
+    }
+    try {
+      return listItemLocks(projectId, user, normalizedClientId);
+    } catch {
+      return [];
+    }
+  }
+
+  function applyProjectOps(projectId, user, session, { clientId, ops } = {}) {
+    requireProjectAccess(projectId, user, 'edit');
+    const normalizedClientId = normalizePresenceId(clientId);
+    if (!normalizedClientId) throw new HttpError(400, 'Project presence id is invalid', 'invalid_presence_id');
+    if (!Array.isArray(ops) || ops.length < 1 || ops.length > 200) throw new HttpError(400, 'Operation batch is invalid', 'invalid_op');
+
+    const project = transaction(() => {
+      const current = getProjectAccess(projectId, user);
+      if (!current) throw new HttpError(404, 'Project not found', 'project_not_found');
+      const now = Date.now();
+      db.prepare('DELETE FROM project_item_locks WHERE project_id = ? AND expires_at <= ?').run(projectId, now);
+      const foreignLocks = new Map();
+      db.prepare(`
+        SELECT l.*, u.username, u.display_name, u.avatar_updated_at
+        FROM project_item_locks l JOIN users u ON u.id = l.user_id
+        WHERE l.project_id = ?
+      `).all(projectId).forEach((row) => {
+        if (row.client_id !== normalizedClientId) foreignLocks.set(row.item_key, row);
+      });
+      const assertNotForeignLocked = (itemKey) => {
+        if (!foreignLocks.has(itemKey)) return;
+        throw new HttpError(423, 'Item is being edited by another user', 'item_locked', publicItemLock(foreignLocks.get(itemKey), normalizedClientId));
+      };
+
+      let name = current.name;
+      let scene = current.scene;
+      let aspectRatio = current.aspect_ratio;
+      let shots = ensureCardIds(safeParseShots(current.shots_json)).shots;
+      let rundownSource = current.rundown_json;
+
+      for (const op of ops) {
+        const type = op && typeof op === 'object' ? op.type : '';
+        if (type === 'update-meta') {
+          assertNotForeignLocked('meta');
+          if (op.name !== undefined && op.name !== null) name = String(op.name).trim() || '未命名项目';
+          if (op.scene !== undefined && op.scene !== null) scene = String(op.scene);
+          if (op.aspectRatio !== undefined && op.aspectRatio !== null) aspectRatio = String(op.aspectRatio) || '16/9';
+          continue;
+        }
+        if (type === 'upsert-item') {
+          if (!op.item || typeof op.item !== 'object' || Array.isArray(op.item)) throw new HttpError(400, 'Operation item is invalid', 'invalid_op');
+          const normalizedItem = { ...op.item };
+          let cardId = typeof normalizedItem.cardId === 'string' ? normalizedItem.cardId.trim() : '';
+          if (!STABLE_ID_PATTERN.test(cardId)) {
+            const prefix = normalizedItem.type === 'scene-divider' ? 'div-' : 'card-';
+            cardId = `${prefix}${crypto.randomUUID()}`;
+            while (shots.some((shot) => shot && typeof shot === 'object' && shot.cardId === cardId)) {
+              cardId = `${prefix}${crypto.randomUUID()}`;
+            }
+          }
+          normalizedItem.cardId = cardId;
+          assertNotForeignLocked(`card:${cardId}`);
+          const existingIndex = shots.findIndex((shot) => shot && typeof shot === 'object' && shot.cardId === cardId);
+          if (existingIndex >= 0) {
+            shots[existingIndex] = normalizedItem;
+            continue;
+          }
+          let insertIndex = -1;
+          if (op.afterCardId) {
+            const afterIndex = shots.findIndex((shot) => shot && typeof shot === 'object' && shot.cardId === op.afterCardId);
+            if (afterIndex >= 0) insertIndex = afterIndex + 1;
+          }
+          if (insertIndex < 0 && op.beforeCardId) {
+            const beforeIndex = shots.findIndex((shot) => shot && typeof shot === 'object' && shot.cardId === op.beforeCardId);
+            if (beforeIndex >= 0) insertIndex = beforeIndex;
+          }
+          if (insertIndex < 0) {
+            const requestedIndex = Number(op.insertIndex);
+            if (Number.isInteger(requestedIndex)) insertIndex = Math.max(0, Math.min(shots.length, requestedIndex));
+          }
+          if (insertIndex < 0) insertIndex = shots.length;
+          shots.splice(insertIndex, 0, normalizedItem);
+          continue;
+        }
+        if (type === 'delete-items') {
+          if (!Array.isArray(op.cardIds) || op.cardIds.length === 0
+            || op.cardIds.some((cardId) => typeof cardId !== 'string' || !STABLE_ID_PATTERN.test(cardId.trim()))) {
+            throw new HttpError(400, 'Operation card ids are invalid', 'invalid_op');
+          }
+          const targetIds = new Set(op.cardIds.map((cardId) => cardId.trim()));
+          targetIds.forEach((cardId) => assertNotForeignLocked(`card:${cardId}`));
+          shots = shots.filter((shot) => !(shot && typeof shot === 'object' && targetIds.has(shot.cardId)));
+          continue;
+        }
+        if (type === 'reorder-items') {
+          assertNotForeignLocked('order');
+          if (!Array.isArray(op.orderedCardIds)) throw new HttpError(400, 'Operation order is invalid', 'invalid_op');
+          const orderedIds = op.orderedCardIds
+            .filter((cardId) => typeof cardId === 'string' && STABLE_ID_PATTERN.test(cardId.trim()))
+            .map((cardId) => cardId.trim());
+          const shotsById = new Map();
+          shots.forEach((shot) => {
+            if (shot && typeof shot === 'object' && typeof shot.cardId === 'string' && !shotsById.has(shot.cardId)) shotsById.set(shot.cardId, shot);
+          });
+          const reordered = [];
+          const placedIds = new Set();
+          orderedIds.forEach((cardId) => {
+            if (placedIds.has(cardId) || !shotsById.has(cardId)) return;
+            reordered.push(shotsById.get(cardId));
+            placedIds.add(cardId);
+          });
+          shots.forEach((shot, originalIndex) => {
+            const cardId = shot && typeof shot === 'object' ? shot.cardId : '';
+            if (cardId && placedIds.has(cardId)) return;
+            let insertAt = -1;
+            for (let cursor = originalIndex - 1; cursor >= 0; cursor -= 1) {
+              const previousShot = shots[cursor];
+              const previousId = previousShot && typeof previousShot === 'object' ? previousShot.cardId : '';
+              if (!previousId || !placedIds.has(previousId)) continue;
+              const indexInResult = reordered.findIndex((candidate) => candidate && typeof candidate === 'object' && candidate.cardId === previousId);
+              if (indexInResult >= 0) {
+                insertAt = indexInResult + 1;
+                break;
+              }
+            }
+            if (insertAt < 0) insertAt = Math.max(0, Math.min(reordered.length, originalIndex));
+            reordered.splice(insertAt, 0, shot);
+            if (cardId) placedIds.add(cardId);
+          });
+          shots = reordered;
+          continue;
+        }
+        if (type === 'update-group') {
+          if (!Array.isArray(op.cardIds) || op.cardIds.length === 0) throw new HttpError(400, 'Operation card ids are invalid', 'invalid_op');
+          const shotUnitId = typeof op.shotUnitId === 'string' ? op.shotUnitId.trim() : '';
+          if (!STABLE_ID_PATTERN.test(shotUnitId)) throw new HttpError(400, 'Operation shot unit id is invalid', 'invalid_op');
+          const targetIds = new Set(op.cardIds.filter((cardId) => typeof cardId === 'string').map((cardId) => cardId.trim()));
+          targetIds.forEach((cardId) => assertNotForeignLocked(`card:${cardId}`));
+          shots = shots.map((shot) => {
+            if (!shot || typeof shot !== 'object' || shot.type === 'scene-divider' || !targetIds.has(shot.cardId)) return shot;
+            return { ...shot, shotUnitId };
+          });
+          continue;
+        }
+        if (type === 'ungroup-cards') {
+          if (!Array.isArray(op.cardIds) || op.cardIds.length === 0) throw new HttpError(400, 'Operation card ids are invalid', 'invalid_op');
+          const targetIds = new Set(op.cardIds.filter((cardId) => typeof cardId === 'string').map((cardId) => cardId.trim()));
+          targetIds.forEach((cardId) => assertNotForeignLocked(`card:${cardId}`));
+          shots = shots.map((shot) => {
+            if (!shot || typeof shot !== 'object' || shot.type === 'scene-divider' || !targetIds.has(shot.cardId)) return shot;
+            return { ...shot, shotUnitId: crypto.randomUUID() };
+          });
+          continue;
+        }
+        if (type === 'update-rundown') {
+          assertNotForeignLocked('rundown');
+          rundownSource = op.rundown;
+          continue;
+        }
+        throw new HttpError(400, 'Unsupported operation type', 'invalid_op');
+      }
+
+      const normalizedShots = normalizeShotsForStorage(projectId, shots, collectRundownShotUnitIds(rundownSource));
+      const validShotUnitIds = new Set(normalizedShots.filter((shot) => !isSceneDividerShot(shot)).map((shot) => normalizeStableId(shot?.shotUnitId)).filter(Boolean));
+      const normalizedRundown = normalizeRundown(rundownSource, validShotUnitIds);
+      const result = updateProjectStmt.run(name, scene, aspectRatio, JSON.stringify(normalizedShots), JSON.stringify(normalizedRundown), projectId, current.version);
+      if (Number(result.changes) !== 1) throw new HttpError(409, 'Project was changed by another editor', 'version_conflict');
+      return toProjectDetail(getProjectAccess(projectId, user), user, { lock: publicLock(currentLock(projectId), session.id) });
+    });
+
+    return { project, itemLocks: listItemLocks(projectId, user, normalizedClientId) };
+  }
+
   function saveProject(projectId, user, session, rawLease, payload) {
     return transaction(() => {
       const current = requireProjectAccess(projectId, user, 'edit');
@@ -673,7 +971,10 @@ function createStoryboardStore(databasePath) {
         const existing = db.prepare('SELECT role FROM project_members WHERE project_id = ? AND user_id = ?').get(projectId, target.id);
         if (existing?.role === 'owner') throw new HttpError(409, 'Project owner role cannot be changed here', 'owner_role_protected');
         db.prepare(`INSERT INTO project_members (project_id, user_id, role, created_by_user_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (project_id, user_id) DO UPDATE SET role = excluded.role, updated_at = excluded.updated_at`).run(projectId, target.id, role, user.id, now, now);
-        if (role === 'viewer') db.prepare('DELETE FROM project_edit_locks WHERE project_id = ? AND user_id = ?').run(projectId, target.id);
+        if (role === 'viewer') {
+          db.prepare('DELETE FROM project_edit_locks WHERE project_id = ? AND user_id = ?').run(projectId, target.id);
+          db.prepare('DELETE FROM project_item_locks WHERE project_id = ? AND user_id = ?').run(projectId, target.id);
+        }
         audit(existing ? 'project_member_updated' : 'project_member_added', { actorUserId: user.id, targetUserId: target.id, projectId, metadata: { role } });
       });
     });
@@ -692,6 +993,7 @@ function createStoryboardStore(databasePath) {
     transaction(() => {
       db.prepare('DELETE FROM project_members WHERE project_id = ? AND user_id = ?').run(projectId, targetUserId);
       db.prepare('DELETE FROM project_edit_locks WHERE project_id = ? AND user_id = ?').run(projectId, targetUserId);
+      db.prepare('DELETE FROM project_item_locks WHERE project_id = ? AND user_id = ?').run(projectId, targetUserId);
       audit('project_member_removed', { actorUserId: user.id, targetUserId, projectId });
     });
   }
@@ -875,6 +1177,7 @@ function createStoryboardStore(databasePath) {
         });
       });
       db.prepare('DELETE FROM project_members WHERE user_id = ?').run(targetUserId);
+      db.prepare('DELETE FROM project_item_locks WHERE user_id = ?').run(targetUserId);
       audit('user_deleted', {
         actorUserId: actor.id,
         targetUserId,
@@ -933,6 +1236,7 @@ function createStoryboardStore(databasePath) {
       return toProjectDetail(row, user, { lock: publicLock(currentLock(projectId), sessionId) });
     },
     acquireLock, heartbeatLock, releaseLock, saveProject, deleteProject,
+    listItemLocks, acquireItemLock, heartbeatItemLocks, releaseItemLock, applyProjectOps,
     touchProjectPresence, releaseProjectPresence, listActivePresenceUserIds,
     listMembers, addOrUpdateMember, addOrUpdateMembers, listMemberCandidates, removeMember, transferOwnership,
     listShareLinks, createShareLink, revokeShareLink, getShare, getSharedProject,
@@ -1011,6 +1315,57 @@ function createStoryboardApplication({
   registrationEnabled = process.env.STORYBOARD_ALLOW_REGISTRATION !== '0'
 } = {}) {
   const store = createStoryboardStore(databasePath);
+  const projectSubscribers = new Map();
+
+  function broadcastProjectEvent(projectId, eventName, payload) {
+    const subscribers = projectSubscribers.get(projectId);
+    if (!subscribers || subscribers.size === 0) return;
+    const frame = `event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`;
+    for (const subscriber of [...subscribers]) {
+      try {
+        subscriber.response.write(frame);
+      } catch {
+        if (subscriber.timer) clearInterval(subscriber.timer);
+        subscribers.delete(subscriber);
+        try { subscriber.response.destroy(); } catch {}
+      }
+    }
+    if (subscribers.size === 0) projectSubscribers.delete(projectId);
+  }
+
+  function buildCollaboratorsList(projectId) {
+    const subscribers = projectSubscribers.get(projectId);
+    const byUser = new Map();
+    if (subscribers) {
+      for (const subscriber of subscribers) {
+        const userId = subscriber.user.id;
+        const existing = byUser.get(userId);
+        if (existing) {
+          existing.clientCount += 1;
+          continue;
+        }
+        byUser.set(userId, {
+          userId,
+          username: subscriber.user.username,
+          displayName: subscriber.user.displayName,
+          avatarUrl: buildAvatarUrl(userId, subscriber.user.avatarUpdatedAt),
+          canEdit: Boolean(subscriber.canEdit),
+          clientCount: 1
+        });
+      }
+    }
+    return [...byUser.values()];
+  }
+
+  function closeProjectEventStreams() {
+    for (const subscribers of [...projectSubscribers.values()]) {
+      for (const subscriber of [...subscribers]) {
+        if (subscriber.timer) clearInterval(subscriber.timer);
+        try { subscriber.response.end(); } catch {}
+      }
+    }
+    projectSubscribers.clear();
+  }
 
   function authenticate(request, { allowPasswordChange = false } = {}) {
     const rawToken = parseCookies(request.headers.cookie)[SESSION_COOKIE];
@@ -1235,6 +1590,121 @@ function createStoryboardApplication({
         if (request.method === 'DELETE') { store.releaseProjectPresence(projectId, auth.session, presenceId); return sendEmpty(response, 204); }
       }
 
+      const eventsMatch = /^\/api\/projects\/(\d+)\/events$/.exec(url.pathname);
+      if (eventsMatch && request.method === 'GET') {
+        const auth = authenticate(request);
+        const projectId = Number(eventsMatch[1]);
+        const currentProject = store.requireProjectAccess(projectId, auth.user, 'view');
+        const clientId = url.searchParams.get('clientId') || '';
+        const capabilities = roleCapabilities(currentProject.access_role, auth.user.isAdmin);
+        response.writeHead(200, {
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-cache, no-transform',
+          Connection: 'keep-alive',
+          'X-Accel-Buffering': 'no'
+        });
+        if (typeof response.flushHeaders === 'function') response.flushHeaders();
+        const subscriber = { response, user: auth.user, clientId, canEdit: capabilities.canEdit, timer: null };
+        if (!projectSubscribers.has(projectId)) projectSubscribers.set(projectId, new Set());
+        projectSubscribers.get(projectId).add(subscriber);
+        let cleaned = false;
+        function cleanupSubscriber() {
+          if (cleaned) return;
+          cleaned = true;
+          if (subscriber.timer) clearInterval(subscriber.timer);
+          const subscribers = projectSubscribers.get(projectId);
+          if (subscribers) {
+            subscribers.delete(subscriber);
+            if (subscribers.size === 0) projectSubscribers.delete(projectId);
+          }
+          broadcastProjectEvent(projectId, 'collaborators', { collaborators: buildCollaboratorsList(projectId) });
+        }
+        try {
+          const itemLocks = store.listItemLocks(projectId, auth.user, clientId);
+          response.write(`event: init\ndata: ${JSON.stringify({ version: currentProject.version, collaborators: buildCollaboratorsList(projectId), itemLocks })}\n\n`);
+          broadcastProjectEvent(projectId, 'collaborators', { collaborators: buildCollaboratorsList(projectId) });
+        } catch (error) {
+          cleanupSubscriber();
+          throw error;
+        }
+        subscriber.timer = setInterval(() => {
+          try {
+            response.write(': ping\n\n');
+          } catch {
+            cleanupSubscriber();
+          }
+        }, 25000);
+        subscriber.timer.unref?.();
+        response.on('error', cleanupSubscriber);
+        request.on('close', cleanupSubscriber);
+        request.on('error', cleanupSubscriber);
+        return;
+      }
+
+      const itemLocksMatch = /^\/api\/projects\/(\d+)\/item-locks$/.exec(url.pathname);
+      if (itemLocksMatch) {
+        const auth = authenticate(request);
+        const projectId = Number(itemLocksMatch[1]);
+        if (request.method === 'GET') {
+          return sendJson(response, 200, store.listItemLocks(projectId, auth.user, url.searchParams.get('clientId') || ''));
+        }
+        requireCsrf(request, auth);
+        if (request.method === 'POST') {
+          const payload = await readJson(request);
+          const result = store.acquireItemLock(projectId, auth.user, auth.session, {
+            itemKey: payload.itemKey,
+            clientId: payload.clientId,
+            force: Boolean(payload.force)
+          });
+          broadcastProjectEvent(projectId, 'locks', { itemLocks: result.itemLocks });
+          return sendJson(response, 200, result);
+        }
+        if (request.method === 'PATCH') {
+          const payload = await readJson(request);
+          return sendJson(response, 200, store.heartbeatItemLocks(projectId, auth.user, auth.session, {
+            clientId: payload.clientId,
+            itemKeys: payload.itemKeys ?? null
+          }));
+        }
+        if (request.method === 'DELETE') {
+          const payload = await readJson(request);
+          const itemLocks = store.releaseItemLock(projectId, auth.user, auth.session, {
+            itemKey: payload.itemKey || '',
+            clientId: payload.clientId
+          });
+          broadcastProjectEvent(projectId, 'locks', { itemLocks });
+          return sendJson(response, 200, { itemLocks });
+        }
+      }
+
+      const opsMatch = /^\/api\/projects\/(\d+)\/ops$/.exec(url.pathname);
+      if (opsMatch && request.method === 'PATCH') {
+        const auth = authenticate(request);
+        const projectId = Number(opsMatch[1]);
+        requireCsrf(request, auth);
+        const payload = await readJson(request);
+        const result = store.applyProjectOps(projectId, auth.user, auth.session, {
+          clientId: payload.clientId,
+          ops: payload.ops
+        });
+        broadcastProjectEvent(projectId, 'project-updated', {
+          version: result.project.version,
+          updatedAt: result.project.updatedAt,
+          actorUserId: auth.user.id,
+          actorClientId: payload.clientId || '',
+          actorName: auth.user.displayName,
+          actorAvatarUrl: buildAvatarUrl(auth.user.id, auth.user.avatarUpdatedAt),
+          ops: sanitizeOpsForBroadcast(Array.isArray(payload.ops) ? payload.ops : []),
+          project: result.project
+        });
+        return sendJson(response, 200, {
+          version: result.project.version,
+          updatedAt: result.project.updatedAt,
+          project: result.project,
+          itemLocks: result.itemLocks
+        });
+      }
+
       const memberCandidatesMatch = /^\/api\/projects\/(\d+)\/member-candidates$/.exec(url.pathname);
       if (memberCandidatesMatch && request.method === 'GET') {
         const auth = authenticate(request);
@@ -1280,8 +1750,26 @@ function createStoryboardApplication({
       const projectMatch = /^\/api\/projects\/(\d+)$/.exec(url.pathname);
       if (projectMatch) {
         const auth = authenticate(request); const projectId = Number(projectMatch[1]);
-        if (request.method === 'GET') return sendJson(response, 200, store.getProjectDetail(projectId, auth.user, auth.session.id));
-        if (request.method === 'PUT') { requireCsrf(request, auth); return sendJson(response, 200, store.saveProject(projectId, auth.user, auth.session, String(request.headers['x-edit-lease'] || ''), await readJson(request))); }
+        if (request.method === 'GET') {
+          const project = store.getProjectDetail(projectId, auth.user, auth.session.id);
+          project.itemLocks = store.listItemLocks(projectId, auth.user, url.searchParams.get('clientId') || '');
+          return sendJson(response, 200, project);
+        }
+        if (request.method === 'PUT') {
+          requireCsrf(request, auth);
+          const saved = store.saveProject(projectId, auth.user, auth.session, String(request.headers['x-edit-lease'] || ''), await readJson(request));
+          broadcastProjectEvent(projectId, 'project-updated', {
+            version: saved.version,
+            updatedAt: saved.updatedAt,
+            actorUserId: auth.user.id,
+            actorClientId: '',
+            actorName: auth.user.displayName,
+            actorAvatarUrl: buildAvatarUrl(auth.user.id, auth.user.avatarUpdatedAt),
+            ops: [{ type: 'full-sync' }],
+            project: saved
+          });
+          return sendJson(response, 200, saved);
+        }
         if (request.method === 'DELETE') { requireCsrf(request, auth); store.deleteProject(projectId, auth.user); return sendEmpty(response, 204); }
       }
 
@@ -1325,12 +1813,18 @@ function createStoryboardApplication({
     }
   });
 
+  let closed = false;
   return {
     server, store,
     close() {
+      if (closed) return Promise.resolve();
+      closed = true;
+      closeProjectEventStreams();
       return new Promise((resolve, reject) => {
         if (!server.listening) { store.close(); resolve(); return; }
         server.close((error) => { store.close(); error ? reject(error) : resolve(); });
+        if (typeof server.closeIdleConnections === 'function') server.closeIdleConnections();
+        if (typeof server.closeAllConnections === 'function') server.closeAllConnections();
       });
     }
   };

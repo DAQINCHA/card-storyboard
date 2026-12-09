@@ -42,6 +42,13 @@ import {
     cacheImageSourceToRecovery,
     createImageRecoveryCache
 } from './js/image-recovery-cache.js';
+import {
+    clearOfflineOpsDraft,
+    computeProjectDiffOps,
+    createCollabClient,
+    loadOfflineOpsDraft,
+    saveOfflineOpsDraft
+} from './js/collab.js';
 
 const ACCESS_ROLE_LABELS = Object.freeze({
     anonymous: '只读',
@@ -288,6 +295,21 @@ document.addEventListener('DOMContentLoaded', async () => {
     let pendingHistoryInputMeta = null;
     let editorCardKeySequence = 0;
 
+    // —— 多人协同编辑状态（阶段二） ——
+    let collabClient = null;
+    let collabConnectionState = 'idle';
+    let lastSyncedSnapshot = null;
+    let activeCollaborators = [];
+    let currentProjectItemLocks = [];
+    let remoteItemLocks = new Map();
+    let offlineDraftPending = false;
+    let activeLockItemKey = '';
+    let focusReleaseTimer = null;
+    let metaReleaseTimer = null;
+    let orderLockHeld = false;
+    let rundownLockHeld = false;
+    let lockBlockedItemKeys = new Set();
+
     const projectHistory = createProjectHistory({
         maxDepth: 50,
         mergeWindowMs: 650,
@@ -304,6 +326,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         onPreviewImages: (items, startIndex) => openShotLightbox(items, startIndex),
         onChange: (nextRundown, meta = {}) => {
             currentRundown = nextRundown;
+            claimRundownLock();
             recordHistoryCheckpoint(meta.label || '修改拍摄计划', {
                 view: 'rundown',
                 mergeKey: meta.mergeKey || null,
@@ -400,6 +423,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     function setLockBanner(message = '', options = {}) {
         if (!editLockBanner) return;
         editLockBanner.innerHTML = '';
+        editLockBanner.classList.remove('is-multi-collab');
         saveStatusElement = null;
         const hasContent = Boolean(message || options.stateText);
         editLockBanner.classList.toggle('hidden', !hasContent);
@@ -416,7 +440,9 @@ document.addEventListener('DOMContentLoaded', async () => {
             return;
         }
         let tone = 'readonly';
-        if (options.reload || options.saveCopy) {
+        if (options.tone) {
+            tone = options.tone;
+        } else if (options.reload || options.saveCopy) {
             tone = 'conflict';
         } else if (options.force) {
             tone = 'locked';
@@ -606,7 +632,8 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     function applyEditorAccess() {
         // 手机查看模式强制只读：不依赖锁状态，不弹键盘、不触发上传
-        const canEdit = Boolean(!isMobileView && currentCapabilities.canEdit && editLeaseToken && !saveConflictActive);
+        // 桌面端：有编辑权限即可编辑，不再依赖整本 editLeaseToken（改为单卡占位锁）
+        const canEdit = Boolean(!isMobileView && currentCapabilities.canEdit && !isShareMode && !saveConflictActive);
         editorReadOnly = !canEdit;
         if (editorReadOnly && isMultiSelectMode) {
             setMultiSelectMode(false);
@@ -634,6 +661,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
         if (manageSharingBtn) manageSharingBtn.classList.toggle('hidden', !currentCapabilities.canManageMembers);
         updateHistoryButtons();
+        applyRemoteItemLocksToDom();
     }
 
     // =========================================================
@@ -912,22 +940,18 @@ document.addEventListener('DOMContentLoaded', async () => {
         exportDropdownToggle.setAttribute('aria-expanded', 'false');
 
         if (isMobileView) {
-            // 切入手机态：先把未保存内容落库，再释放编辑锁，避免手机端占锁
-            if (currentProjectId && editLeaseToken && !isShareMode) {
+            // 切入手机态：先把未保存内容落库，再释放单卡锁，避免手机端占锁
+            if (currentProjectId && !isShareMode) {
                 try {
                     await flushPendingSave();
                 } catch (error) {
                     console.warn('Flush save before mobile switch failed:', error);
                 }
-                await releaseCurrentLock();
+                activeLockItemKey = '';
+                if (collabClient) {
+                    try { await collabClient.releaseLock(''); } catch { /* ignore */ }
+                }
             }
-        } else if (currentProjectId
-            && currentCapabilities.canEdit
-            && !editLeaseToken
-            && !isShareMode
-            && !saveConflictActive) {
-            // 拉宽切回桌面态：自动补回编辑锁
-            await acquireCurrentProjectLock(false);
         }
 
         if (!isMobileView) {
@@ -1140,9 +1164,15 @@ document.addEventListener('DOMContentLoaded', async () => {
             editLeaseToken = lock.leaseToken;
             saveConflictActive = false;
             applyProjectToEditor(saved);
+            // 副本已保存：释放整本锁，改走单卡协同
+            await releaseCurrentLock();
+            teardownCollab();
+            lastSyncedSnapshot = cloneSnapshot(saved);
+            currentProjectItemLocks = Array.isArray(saved.itemLocks) ? saved.itemLocks : [];
+            rebuildRemoteItemLocks();
+            ensureCollabClient().connect(saved.id);
             switchToEditor({ syncHistory: true, replaceHistory: false });
             setLockBanner('本地内容已另存为新项目。');
-            startLockHeartbeat();
         } catch (error) {
             alert(error.message || '另存为副本失败。');
         }
@@ -1220,12 +1250,14 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
         const projectForRundown = { ...currentProject, rundown: currentRundown };
         rundownController.open(projectForRundown, { readOnly: editorReadOnly });
+        claimRundownLock();
         switchToRundown({ syncHistory, replaceHistory });
         return true;
     }
 
     function returnToStoryboardFromRundown() {
         flushPendingHistoryInput();
+        releaseRundownLock();
         switchToEditor({ syncHistory: !isShareMode, replaceHistory: false });
         if (isShareMode) syncShareViewHistory('editor', false);
     }
@@ -2335,6 +2367,19 @@ document.addEventListener('DOMContentLoaded', async () => {
         return `shot-unit-${Date.now()}-${Math.random().toString(36).slice(2)}`;
     }
 
+    // 稳定的卡片/分隔线 id（后端 STABLE_ID_PATTERN: [A-Za-z0-9_-]{1,100}）
+    function normalizeCardId(value) {
+        const id = typeof value === 'string' ? value.trim() : '';
+        return /^[A-Za-z0-9_-]{1,100}$/.test(id) ? id : '';
+    }
+
+    function createStableCardId(prefix = 'card-') {
+        if (globalThis.crypto && typeof globalThis.crypto.randomUUID === 'function') {
+            return `${prefix}${globalThis.crypto.randomUUID()}`;
+        }
+        return `${prefix}${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+    }
+
     function createUniqueShotUnitId(usedUnitIds = null) {
         const used = usedUnitIds || new Set(
             Array.from(storyboardGrid.querySelectorAll('.shot-card'))
@@ -2368,7 +2413,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         });
         cardsByUnitId.forEach((unitCards) => {
             if (unitCards.length > 1
-                && (unitCards.length > 3 || !areShotCardsContiguousInSameScene(unitCards))) {
+                && !areShotCardsContiguousInSameScene(unitCards)) {
                 unitCards.slice(1).forEach((card) => {
                     card.dataset.shotUnitId = createUniqueShotUnitId(usedUnitIds);
                 });
@@ -3058,7 +3103,8 @@ document.addEventListener('DOMContentLoaded', async () => {
             return {
                 type: 'scene-divider',
                 label: normalizeSceneDividerLabel(label?.textContent || ''),
-                collapsed: item.dataset.collapsed === 'true'
+                collapsed: item.dataset.collapsed === 'true',
+                cardId: String(item.dataset.cardId || '').trim()
             };
         }
         return null;
@@ -3102,6 +3148,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         const divider = document.createElement('div');
         divider.className = 'scene-divider';
         divider.dataset.collapsed = 'false';
+        divider.dataset.cardId = normalizeCardId(dividerData?.cardId) || createStableCardId('div-');
 
         const toggleBtn = document.createElement('button');
         toggleBtn.type = 'button';
@@ -3277,6 +3324,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
         return {
             shotUnitId: String(card.dataset.shotUnitId || '').trim() || createShotUnitId(),
+            cardId: String(card.dataset.cardId || '').trim(),
             headerColor: colorWrapper?.dataset.color || '',
             vfx: Boolean(vfxCheckbox?.checked),
             timeRange: (typeof shotTimeInput?.value === 'string' ? shotTimeInput.value.trim() : '')
@@ -3665,6 +3713,237 @@ document.addEventListener('DOMContentLoaded', async () => {
         showClipboardToast(`${verb}${scopePrefix}：${result.label}`);
     }
 
+    // =========================================================
+    // 个人增量撤销 / 重做：只把「本人这一步」的补丁应用到 DOM
+    // =========================================================
+
+    function extractDeltaLockKeys(deltaOps) {
+        const keys = new Set();
+        (Array.isArray(deltaOps) ? deltaOps : []).forEach((op) => {
+            if (!op || typeof op.type !== 'string') return;
+            if (op.type === 'update-meta') {
+                keys.add('meta');
+                return;
+            }
+            if (op.type === 'upsert-item') {
+                const cardId = normalizeCardId(op.item?.cardId);
+                if (cardId) keys.add(`card:${cardId}`);
+                return;
+            }
+            if (op.type === 'delete-items') {
+                (op.cardIds || []).forEach((id) => {
+                    const cardId = normalizeCardId(id);
+                    if (cardId) keys.add(`card:${cardId}`);
+                });
+                return;
+            }
+            if (op.type === 'reorder-items') {
+                keys.add('order');
+                return;
+            }
+            if (op.type === 'update-rundown') {
+                keys.add('rundown');
+            }
+        });
+        return keys;
+    }
+
+    function findBlockingRemoteLockKey(deltaOps) {
+        const keys = extractDeltaLockKeys(deltaOps);
+        for (const key of keys) {
+            if (remoteItemLocks.has(key)) {
+                return key;
+            }
+        }
+        return '';
+    }
+
+    function getStoryboardContentNodes() {
+        if (!storyboardGrid) return [];
+        return Array.from(storyboardGrid.children).filter((node) => (
+            node.classList.contains('shot-card') || node.classList.contains('scene-divider')
+        ));
+    }
+
+    function createStoryboardItemForData(item) {
+        if (isSceneDividerShot(item)) {
+            return addSceneDivider({ animate: false, shouldSave: false, dividerData: item });
+        }
+        return addShot(false, item);
+    }
+
+    function updateStoryboardItemInPlace(existingEl, item) {
+        if (!existingEl || !existingEl.isConnected) {
+            return null;
+        }
+        const replacement = createStoryboardItemForData(item);
+        if (replacement && existingEl.isConnected) {
+            existingEl.replaceWith(replacement);
+        }
+        return replacement;
+    }
+
+    function repositionStoryboardItem(node, op) {
+        if (!node || node.parentElement !== storyboardGrid) return;
+        const others = getStoryboardContentNodes().filter((el) => el !== node);
+        const afterId = normalizeCardId(op?.afterCardId);
+        if (afterId) {
+            const index = others.findIndex((el) => normalizeCardId(el.dataset.cardId) === afterId);
+            if (index >= 0) {
+                const next = others[index + 1] || null;
+                if (next) storyboardGrid.insertBefore(node, next);
+                else appendStoryboardItem(node);
+                return;
+            }
+        }
+        const beforeId = normalizeCardId(op?.beforeCardId);
+        if (beforeId) {
+            const target = others.find((el) => normalizeCardId(el.dataset.cardId) === beforeId);
+            if (target) {
+                storyboardGrid.insertBefore(node, target);
+                return;
+            }
+        }
+        const insertIndex = Number.isInteger(op?.insertIndex) ? op.insertIndex : -1;
+        if (insertIndex >= 0) {
+            const target = others[insertIndex] || null;
+            if (target) {
+                storyboardGrid.insertBefore(node, target);
+                return;
+            }
+        }
+        appendStoryboardItem(node);
+    }
+
+    function applyHistoryReorder(orderedCardIds) {
+        const ordered = (Array.isArray(orderedCardIds) ? orderedCardIds : [])
+            .map((id) => normalizeCardId(id))
+            .filter(Boolean);
+        if (ordered.length === 0) {
+            return;
+        }
+        const byId = new Map();
+        getStoryboardContentNodes().forEach((node) => {
+            const id = normalizeCardId(node.dataset.cardId);
+            if (id && !byId.has(id)) byId.set(id, node);
+        });
+        const desired = ordered
+            .map((id) => byId.get(id))
+            .filter((node) => node && node.isConnected);
+        desired.forEach((node, index) => {
+            if (index === 0) {
+                const first = getStoryboardContentNodes()[0];
+                if (first === node) return;
+                if (first) storyboardGrid.insertBefore(node, first);
+                else appendStoryboardItem(node);
+                return;
+            }
+            const prev = desired[index - 1];
+            if (!prev) return;
+            if (node.previousElementSibling === prev) return;
+            storyboardGrid.insertBefore(node, prev.nextSibling);
+        });
+    }
+
+    function applyHistoryDeltaOps(deltaOps, result, direction) {
+        if (!currentProjectId || !result) {
+            return;
+        }
+        const ops = Array.isArray(deltaOps) ? deltaOps : [];
+        const scrollX = window.scrollX;
+        const scrollY = window.scrollY;
+        let rundownTouched = false;
+
+        isRestoringState = true;
+        try {
+            ops.forEach((op) => {
+                if (!op || typeof op.type !== 'string') return;
+                if (op.type === 'update-meta') {
+                    if (Object.prototype.hasOwnProperty.call(op, 'name') && projectInput) {
+                        projectInput.value = op.name || '';
+                    }
+                    if (Object.prototype.hasOwnProperty.call(op, 'scene') && sceneInput) {
+                        sceneInput.value = op.scene || '';
+                    }
+                    if (Object.prototype.hasOwnProperty.call(op, 'aspectRatio') && aspectRatioSelect) {
+                        const target = op.aspectRatio || '16/9';
+                        const hasOption = Array.from(aspectRatioSelect.options).some((option) => option.value === target);
+                        aspectRatioSelect.value = hasOption ? target : '16/9';
+                        document.documentElement.style.setProperty('--shot-aspect', aspectRatioSelect.value);
+                    }
+                    return;
+                }
+                if (op.type === 'delete-items') {
+                    const ids = new Set((op.cardIds || []).map((id) => normalizeCardId(id)).filter(Boolean));
+                    if (ids.size === 0) return;
+                    getStoryboardContentNodes().forEach((node) => {
+                        if (ids.has(normalizeCardId(node.dataset.cardId)) && node.isConnected) {
+                            node.remove();
+                        }
+                    });
+                    return;
+                }
+                if (op.type === 'upsert-item') {
+                    const item = op.item;
+                    const cardId = normalizeCardId(item?.cardId);
+                    if (!cardId) return;
+                    const existing = getStoryboardContentNodes().find(
+                        (node) => normalizeCardId(node.dataset.cardId) === cardId
+                    );
+                    if (existing) {
+                        updateStoryboardItemInPlace(existing, item);
+                        return;
+                    }
+                    const node = createStoryboardItemForData(item);
+                    repositionStoryboardItem(node, op);
+                    return;
+                }
+                if (op.type === 'reorder-items') {
+                    applyHistoryReorder(op.orderedCardIds);
+                    return;
+                }
+                if (op.type === 'update-rundown') {
+                    currentRundown = cloneHistoryValue(op.rundown || { version: 1, days: [] });
+                    rundownTouched = true;
+                }
+            });
+        } finally {
+            isRestoringState = false;
+        }
+
+        if (currentProject) {
+            const domSnapshot = buildStateSnapshot();
+            currentProject = {
+                ...currentProject,
+                name: domSnapshot.name,
+                scene: domSnapshot.scene,
+                aspectRatio: domSnapshot.aspectRatio,
+                shots: domSnapshot.shots,
+                rundown: currentRundown
+            };
+        }
+
+        if (rundownTouched) {
+            if (getActiveHistoryView() === 'rundown') {
+                rundownController.applyRundownState(currentRundown, currentProject);
+            } else {
+                rundownController.acceptSavedRundown(currentRundown);
+            }
+        }
+
+        updateShotNumbers();
+        applyEditorAccess();
+        scheduleSaveState();
+
+        requestAnimationFrame(() => {
+            window.scrollTo(scrollX, scrollY);
+        });
+
+        const verb = direction === 'redo' ? '已重做' : '已撤销';
+        const scopePrefix = getActiveHistoryView() === 'editor' && result.view === 'rundown' ? '（拍摄计划）' : '';
+        showClipboardToast(`${verb}${scopePrefix}：${result.label}`);
+    }
+
     function performUndo() {
         if (!currentProjectId || editorReadOnly || saveConflictActive) {
             return false;
@@ -3675,11 +3954,26 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
         flushPendingDeletionTasks();
         flushPendingHistoryInput({ seal: true });
+        const preview = projectHistory.peekUndo(activeView);
+        if (!preview) {
+            return false;
+        }
+        const deltaOps = computeProjectDiffOps(
+            materializeSnapshotForRender(preview.previousSnapshot),
+            materializeSnapshotForRender(preview.snapshot)
+        );
+        const blockedKey = findBlockingRemoteLockKey(deltaOps);
+        if (blockedKey) {
+            const lock = remoteItemLocks.get(blockedKey);
+            const holder = lock?.displayName || lock?.username || '协作者';
+            showClipboardToast(`${holder} 正在编辑该卡片，暂时无法撤销`);
+            return false;
+        }
         const result = projectHistory.undo(activeView);
         if (!result) {
             return false;
         }
-        applyHistorySnapshot(result, 'undo');
+        applyHistoryDeltaOps(deltaOps, result, 'undo');
         return true;
     }
 
@@ -3693,11 +3987,26 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
         flushPendingDeletionTasks();
         flushPendingHistoryInput({ seal: true });
+        const preview = projectHistory.peekRedo(activeView);
+        if (!preview) {
+            return false;
+        }
+        const deltaOps = computeProjectDiffOps(
+            materializeSnapshotForRender(preview.previousSnapshot),
+            materializeSnapshotForRender(preview.snapshot)
+        );
+        const blockedKey = findBlockingRemoteLockKey(deltaOps);
+        if (blockedKey) {
+            const lock = remoteItemLocks.get(blockedKey);
+            const holder = lock?.displayName || lock?.username || '协作者';
+            showClipboardToast(`${holder} 正在编辑该卡片，暂时无法重做`);
+            return false;
+        }
         const result = projectHistory.redo(activeView);
         if (!result) {
             return false;
         }
-        applyHistorySnapshot(result, 'redo');
+        applyHistoryDeltaOps(deltaOps, result, 'redo');
         return true;
     }
 
@@ -3726,15 +4035,24 @@ document.addEventListener('DOMContentLoaded', async () => {
             return;
         }
 
-        const cards = Array.from(storyboardGrid.querySelectorAll('.shot-card'));
-        const payloadCards = (Array.isArray(payloadShots) ? payloadShots : [])
-            .filter((shot) => !isSceneDividerShot(shot));
-        const savedCards = (Array.isArray(savedShots) ? savedShots : [])
-            .filter((shot) => !isSceneDividerShot(shot));
+        const savedById = new Map();
+        (Array.isArray(savedShots) ? savedShots : []).forEach((shot) => {
+            if (!shot || isSceneDividerShot(shot)) return;
+            const cardId = normalizeCardId(shot.cardId);
+            if (cardId && !savedById.has(cardId)) savedById.set(cardId, shot);
+        });
+        const payloadById = new Map();
+        (Array.isArray(payloadShots) ? payloadShots : []).forEach((shot) => {
+            if (!shot || isSceneDividerShot(shot)) return;
+            const cardId = normalizeCardId(shot.cardId);
+            if (cardId && !payloadById.has(cardId)) payloadById.set(cardId, shot);
+        });
 
-        cards.forEach((card, index) => {
-            const payloadShot = payloadCards[index];
-            const savedShot = savedCards[index];
+        storyboardGrid.querySelectorAll('.shot-card').forEach((card) => {
+            const cardId = normalizeCardId(card.dataset.cardId);
+            if (!cardId) return;
+            const savedShot = savedById.get(cardId);
+            const payloadShot = payloadById.get(cardId);
             if (!payloadShot || !savedShot) {
                 return;
             }
@@ -3766,17 +4084,48 @@ document.addEventListener('DOMContentLoaded', async () => {
         });
     }
 
-    async function saveState() {
-        if (isRestoringState || !currentProjectId || editorReadOnly || !editLeaseToken || saveConflictActive) {
-            return;
+    function collectSaveMergeProtection() {
+        const protectedCardIds = new Set();
+        const focusInfo = getCardLockInfo(document.activeElement);
+        if (focusInfo) protectedCardIds.add(focusInfo.cardId);
+        if (collabClient && typeof collabClient.getHeldLocks === 'function') {
+            collabClient.getHeldLocks().forEach((key) => {
+                if (typeof key === 'string' && key.startsWith('card:')) {
+                    const cardId = normalizeCardId(key.slice(5));
+                    if (cardId) protectedCardIds.add(cardId);
+                }
+            });
         }
-        // A visibility/focus heartbeat may be recovering a lease after browser
-        // timer throttling. Do not let a save race it and invalidate the lease.
-        if (editLockHeartbeatPromise) {
-            await editLockHeartbeatPromise;
-            if (isRestoringState || !currentProjectId || editorReadOnly || !editLeaseToken || saveConflictActive) {
-                return;
-            }
+        if (activeLockItemKey.startsWith('card:')) {
+            const cardId = normalizeCardId(activeLockItemKey.slice(5));
+            if (cardId) protectedCardIds.add(cardId);
+        }
+        let protectMeta = isMetaFocused();
+        let protectRundown = getActiveHistoryView() === 'rundown';
+        if (hasUnsavedChanges && lastSyncedSnapshot) {
+            const localDiff = computeProjectDiffOps(lastSyncedSnapshot, buildStateSnapshot());
+            localDiff.forEach((op) => {
+                if (op.type === 'upsert-item' && op.item?.cardId) {
+                    const cardId = normalizeCardId(op.item.cardId);
+                    if (cardId) protectedCardIds.add(cardId);
+                } else if (op.type === 'delete-items') {
+                    (op.cardIds || []).forEach((id) => {
+                        const cardId = normalizeCardId(id);
+                        if (cardId) protectedCardIds.add(cardId);
+                    });
+                } else if (op.type === 'update-meta') {
+                    protectMeta = true;
+                } else if (op.type === 'update-rundown') {
+                    protectRundown = true;
+                }
+            });
+        }
+        return { protectedCardIds, protectMeta, protectRundown };
+    }
+
+    async function saveState() {
+        if (isRestoringState || !currentProjectId || editorReadOnly || saveConflictActive) {
+            return;
         }
         if (pendingSavePromise) {
             return pendingSavePromise;
@@ -3784,93 +4133,102 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (!hasUnsavedChanges) {
             return;
         }
+        if (!lastSyncedSnapshot) {
+            lastSyncedSnapshot = cloneSnapshot(currentProject || {});
+        }
 
         const saveProjectId = currentProjectId;
+        const snapshot = buildStateSnapshot();
+        const ops = computeProjectDiffOps(lastSyncedSnapshot, snapshot);
+        if (ops.length === 0) {
+            hasUnsavedChanges = false;
+            setSaveStatusState('saved');
+            return;
+        }
+
         const perfMeta = {
             projectId: saveProjectId,
-            payloadShots: 0,
-            bodyBytes: 0,
-            savedShots: 0
+            payloadShots: Array.isArray(snapshot.shots) ? snapshot.shots.length : 0,
+            opCount: ops.length
         };
         hasUnsavedChanges = false;
         if (saveStatusState !== 'error') setSaveStatusState('saving');
+        const client = ensureCollabClient();
 
         pendingSavePromise = perfMeasureAsync('saveState', async () => {
             if (pendingImageCachePromises.size > 0) {
                 await Promise.allSettled(Array.from(pendingImageCachePromises));
-                if (isRestoringState || currentProjectId !== saveProjectId || editorReadOnly || !editLeaseToken || saveConflictActive) {
+                if (isRestoringState || currentProjectId !== saveProjectId || editorReadOnly || saveConflictActive) {
                     return;
                 }
             }
-            const payload = buildStateSnapshot();
-            payload.baseVersion = currentProjectVersion;
-            perfMeta.payloadShots = Array.isArray(payload.shots) ? payload.shots.length : 0;
-            const body = JSON.stringify(payload);
-            perfMeta.bodyBytes = body.length;
-            const saved = await apiRequest(`/api/projects/${saveProjectId}`, {
-                method: 'PUT',
-                headers: { 'X-Edit-Lease': editLeaseToken },
-                body
-            });
+            const result = await client.sendOps(saveProjectId, ops);
             if (currentProjectId !== saveProjectId) {
                 return;
             }
-            currentProjectVersion = saved.version;
-            currentProject = saved;
-            syncKnownServerImageIds(saved?.shots);
+            if (result && Number.isInteger(result.version)) {
+                currentProjectVersion = result.version;
+            }
+            const savedProject = result?.project || null;
+            if (savedProject) {
+                currentProject = savedProject;
+                syncKnownServerImageIds(savedProject.shots);
+                // 保存回包里可能已经包含队友刚提交、但还没经 SSE 刷入本地 DOM 的改动。
+                // 先把本人正在输入 / 持有锁 / 仍有未保存改动的卡片保护起来，再与服务端对齐，
+                // 既不会把队友的最新修改覆盖回去，也不会打断用户正在继续输入的卡片。
+                const { protectedCardIds, protectMeta, protectRundown } = collectSaveMergeProtection();
+                isRestoringState = true;
+                try {
+                    reconcileRemoteStoryboard(savedProject, protectedCardIds);
+                    if (!protectMeta) {
+                        if (projectInput && projectInput.value !== (savedProject.name || '')) {
+                            projectInput.value = savedProject.name || '';
+                        }
+                        if (sceneInput && sceneInput.value !== (savedProject.scene || '')) {
+                            sceneInput.value = savedProject.scene || '';
+                        }
+                        const aspect = savedProject.aspectRatio || '16/9';
+                        if (aspectRatioSelect && aspectRatioSelect.value !== aspect) {
+                            const hasOption = Array.from(aspectRatioSelect.options).some((option) => option.value === aspect);
+                            if (hasOption) {
+                                aspectRatioSelect.value = aspect;
+                                document.documentElement.style.setProperty('--shot-aspect', aspect);
+                            }
+                        }
+                    }
+                    if (!protectRundown) {
+                        currentRundown = savedProject.rundown || { version: 1, days: [] };
+                        try { rundownController.acceptSavedRundown(currentRundown); } catch { /* ignore */ }
+                    }
+                } finally {
+                    isRestoringState = false;
+                }
+                // 以服务端归一化结果作为基线：图片 id 与 URL 才能对齐，避免重复上传
+                lastSyncedSnapshot = cloneSnapshot(savedProject);
+                updateShotNumbers();
+                applyEditorAccess();
+            } else {
+                lastSyncedSnapshot = snapshot;
+            }
+            syncSavedImageReferences(snapshot.shots, savedProject?.shots, saveProjectId);
+            clearOfflineOpsDraft(saveProjectId);
+            offlineDraftPending = false;
             if (!hasUnsavedChanges) {
-                currentRundown = saved.rundown || { version: 1, days: [] };
-                rundownController.acceptSavedRundown(currentRundown);
                 setSaveStatusState('saved');
             }
-            perfMeta.savedShots = Array.isArray(saved?.shots) ? saved.shots.length : 0;
-            syncSavedImageReferences(payload.shots, saved?.shots, saveProjectId);
-
-            projectsCache = projectsCache.map((project) => {
-                if (project.id !== saveProjectId) {
-                    return project;
-                }
-                return {
-                    ...project,
-                    name: saved.name,
-                    scene: saved.scene,
-                    aspectRatio: saved.aspectRatio,
-                    updatedAt: saved.updatedAt,
-                    shotCount: countStoryboardCards(saved.shots),
-                    previewImage: saved.shots.find((shot) => shot && shot.hasImage && shot.imageSrc)?.imageSrc || ''
-                };
-            });
+            updateProjectCacheAfterSave(saveProjectId, savedProject, snapshot);
+            renderCollabStatusBanner();
         }, () => perfMeta).catch((error) => {
             console.error('Save failed:', error);
-            setSaveStatusState('error');
-            if (error instanceof ApiError && (error.status === 409 || error.status === 423)) {
-                const takeoverHolder = error.status === 423 ? showTakeoverNotice(error) : '';
-                hasUnsavedChanges = true;
-                saveConflictActive = true;
-                editLeaseToken = '';
-                stopLockHeartbeat();
-                setLockBanner(
-                    error.status === 409
-                        ? '服务器上已有更新；已停止自动保存以避免覆盖。'
-                        : (takeoverHolder
-                            ? `编辑权已被 ${takeoverHolder} 接管；已停止自动保存。`
-                            : '编辑锁已失效；已停止自动保存。'),
-                    {
-                        reload: true,
-                        saveCopy: true,
-                        showSaveStatus: true,
-                        editor: error.status === 423 && error.details
-                            ? { name: takeoverHolder, username: error.details.username || '', avatarUrl: error.details.avatarUrl || '' }
-                            : null
-                    }
-                );
-                applyEditorAccess();
-                return;
-            }
-            hasUnsavedChanges = true;
+            handleSaveFailure(error, saveProjectId, ops);
         }).finally(() => {
             pendingSavePromise = null;
-            if (hasUnsavedChanges && !isRestoringState && currentProjectId && !saveConflictActive) {
+            if (hasUnsavedChanges
+                && !isRestoringState
+                && currentProjectId
+                && !saveConflictActive
+                && !offlineDraftPending
+                && lockBlockedItemKeys.size === 0) {
                 scheduleSaveState();
             }
         });
@@ -3878,11 +4236,96 @@ document.addEventListener('DOMContentLoaded', async () => {
         return pendingSavePromise;
     }
 
+    function handleSaveFailure(error, saveProjectId, ops) {
+        // 单卡被他人占锁：刷新锁状态，提示本次对该卡的改动未覆盖，等锁释放后再续存
+        if (error instanceof ApiError && error.status === 423 && error.code === 'item_locked') {
+            const lock = error.details;
+            if (lock && lock.itemKey) {
+                remoteItemLocks.set(lock.itemKey, lock);
+                lockBlockedItemKeys.add(lock.itemKey);
+            }
+            hasUnsavedChanges = true;
+            setSaveStatusState('error');
+            applyRemoteItemLocksToDom();
+            const holder = lock?.displayName || lock?.username || '协作者';
+            showClipboardToast(`${holder} 正在编辑该卡片，本次对该卡的改动未覆盖`);
+            renderCollabStatusBanner();
+            return;
+        }
+        // 版本冲突 / 编辑锁丢失（旧整本锁路径）：进入冲突只读，避免覆盖
+        if (error instanceof ApiError && (error.status === 409 || error.status === 423)) {
+            const takeoverHolder = error.status === 423 ? showTakeoverNotice(error) : '';
+            hasUnsavedChanges = true;
+            saveConflictActive = true;
+            editLeaseToken = '';
+            stopLockHeartbeat();
+            setLockBanner(
+                error.status === 409
+                    ? '服务器上已有更新；已停止自动保存以避免覆盖。'
+                    : (takeoverHolder
+                        ? `编辑权已被 ${takeoverHolder} 接管；已停止自动保存。`
+                        : '编辑锁已失效；已停止自动保存。'),
+                {
+                    reload: true,
+                    saveCopy: true,
+                    showSaveStatus: true,
+                    editor: error.status === 423 && error.details
+                        ? { name: takeoverHolder, username: error.details.username || '', avatarUrl: error.details.avatarUrl || '' }
+                        : null
+                }
+            );
+            applyEditorAccess();
+            return;
+        }
+        // 网络错误等非业务拒绝：转存离线草稿，等 SSE 重连后自动补交
+        hasUnsavedChanges = true;
+        offlineDraftPending = true;
+        saveOfflineOpsDraft(saveProjectId, ops);
+        setSaveStatusState('error');
+        renderCollabStatusBanner();
+    }
+
+    function updateProjectCacheAfterSave(saveProjectId, savedProject, snapshot) {
+        const source = savedProject || {
+            name: snapshot.name,
+            scene: snapshot.scene,
+            aspectRatio: snapshot.aspectRatio,
+            shots: snapshot.shots,
+            updatedAt: new Date().toISOString(),
+            version: currentProjectVersion
+        };
+        projectsCache = projectsCache.map((project) => {
+            if (project.id !== saveProjectId) {
+                return project;
+            }
+            return {
+                ...project,
+                name: source.name,
+                scene: source.scene,
+                aspectRatio: source.aspectRatio,
+                updatedAt: source.updatedAt || project.updatedAt,
+                version: source.version || project.version,
+                shotCount: countStoryboardCards(source.shots),
+                previewImage: (source.shots || []).find((shot) => shot && shot.hasImage && shot.imageSrc)?.imageSrc || ''
+            };
+        });
+    }
+
     function scheduleSaveState() {
         if (isRestoringState || !currentProjectId || editorReadOnly || saveConflictActive) {
             return;
         }
         hasUnsavedChanges = true;
+        // 有卡片被他人占锁时先挂起，等锁释放（SSE locks 事件）后自动续存
+        if (lockBlockedItemKeys.size > 0) {
+            renderCollabStatusBanner();
+            return;
+        }
+        // 离线暂存中：不反复重试，等 SSE 重连成功后再补交
+        if (offlineDraftPending) {
+            renderCollabStatusBanner();
+            return;
+        }
         if (saveStatusState !== 'error') setSaveStatusState('unsaved');
 
         if (saveTimer) {
@@ -3924,6 +4367,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
         hasUnsavedChanges = false;
         saveConflictActive = false;
+        lockBlockedItemKeys.clear();
         setSaveStatusState('saved');
     }
 
@@ -5246,6 +5690,672 @@ document.addEventListener('DOMContentLoaded', async () => {
         perfRecord('applyProjectToEditor', perfNow() - perfStartedAt, perfMeta);
     }
 
+    // =========================================================
+    // 多人协同：SSE / 单卡占位锁 / 增量刷新
+    // =========================================================
+
+    function normalizeSnapshotShot(shot) {
+        if (!shot || typeof shot !== 'object') return shot;
+        if (isSceneDividerShot(shot)) {
+            return {
+                type: 'scene-divider',
+                label: typeof shot.label === 'string' ? shot.label : '',
+                collapsed: Boolean(shot.collapsed),
+                cardId: normalizeCardId(shot.cardId)
+            };
+        }
+        // 与 serializeCard 的输出字段对齐，避免服务端缺失可选字段时被误判为“有改动”
+        return {
+            shotUnitId: typeof shot.shotUnitId === 'string' ? shot.shotUnitId : '',
+            cardId: normalizeCardId(shot.cardId),
+            headerColor: typeof shot.headerColor === 'string' && shot.headerColor ? shot.headerColor : DEFAULT_SCENE_HEADER_COLOR,
+            vfx: Boolean(shot.vfx),
+            timeRange: typeof shot.timeRange === 'string' ? shot.timeRange : '',
+            move: typeof shot.move === 'string' && shot.move ? shot.move : 'Static固定',
+            action: typeof shot.action === 'string' ? shot.action : '',
+            shotSize: typeof shot.shotSize === 'string' ? shot.shotSize : '',
+            cameraMovement: typeof shot.cameraMovement === 'string' ? shot.cameraMovement : '',
+            camera: typeof shot.camera === 'string' ? shot.camera : '',
+            dialogue: typeof shot.dialogue === 'string' ? shot.dialogue : '',
+            actionHtml: typeof shot.actionHtml === 'string' ? shot.actionHtml : '',
+            cameraHtml: typeof shot.cameraHtml === 'string' ? shot.cameraHtml : '',
+            dialogueHtml: typeof shot.dialogueHtml === 'string' ? shot.dialogueHtml : '',
+            imageId: typeof shot.imageId === 'string' ? shot.imageId : '',
+            imageSrc: typeof shot.imageSrc === 'string' ? shot.imageSrc : '',
+            hasImage: Boolean(shot.hasImage)
+        };
+    }
+
+    function cloneSnapshot(project) {
+        const shots = Array.isArray(project?.shots)
+            ? project.shots.map((shot) => normalizeSnapshotShot(shot))
+            : [];
+        let rundown;
+        try {
+            rundown = project?.rundown ? JSON.parse(JSON.stringify(project.rundown)) : { version: 1, days: [] };
+        } catch {
+            rundown = { version: 1, days: [] };
+        }
+        return {
+            name: project?.name || '',
+            scene: project?.scene || '',
+            aspectRatio: project?.aspectRatio || '16/9',
+            shots,
+            rundown
+        };
+    }
+
+    function ensureCollabClient() {
+        if (collabClient) return collabClient;
+        collabClient = createCollabClient({
+            apiRequest,
+            clientId: PROJECT_PRESENCE_ID,
+            onInit: handleCollabInit,
+            onCollaborators: handleCollaborators,
+            onLocks: handleLocks,
+            onProjectUpdated: applyRemoteProjectUpdate,
+            onConnectionStateChange: handleCollabConnectionState
+        });
+        return collabClient;
+    }
+
+    function teardownCollab() {
+        if (focusReleaseTimer) { clearTimeout(focusReleaseTimer); focusReleaseTimer = null; }
+        if (metaReleaseTimer) { clearTimeout(metaReleaseTimer); metaReleaseTimer = null; }
+        activeLockItemKey = '';
+        orderLockHeld = false;
+        rundownLockHeld = false;
+        if (collabClient) {
+            try { collabClient.disconnect(); } catch { /* ignore */ }
+        }
+        remoteItemLocks = new Map();
+        activeCollaborators = [];
+        currentProjectItemLocks = [];
+        collabConnectionState = 'idle';
+        lastSyncedSnapshot = null;
+        offlineDraftPending = false;
+        lockBlockedItemKeys.clear();
+    }
+
+    function rebuildRemoteItemLocks() {
+        remoteItemLocks = new Map();
+        (currentProjectItemLocks || []).forEach((lock) => {
+            if (!lock || !lock.itemKey) return;
+            const isMine = Boolean(lock.clientId && lock.clientId === PROJECT_PRESENCE_ID);
+            if (!isMine) remoteItemLocks.set(lock.itemKey, lock);
+        });
+    }
+
+    function handleCollabInit(data) {
+        if (Array.isArray(data?.collaborators)) activeCollaborators = data.collaborators;
+        if (Array.isArray(data?.itemLocks)) {
+            currentProjectItemLocks = data.itemLocks;
+            rebuildRemoteItemLocks();
+        }
+        applyRemoteItemLocksToDom();
+        renderCollabStatusBanner();
+    }
+
+    function handleCollaborators(list) {
+        activeCollaborators = Array.isArray(list) ? list : [];
+        renderCollabStatusBanner();
+    }
+
+    function handleLocks(list) {
+        currentProjectItemLocks = Array.isArray(list) ? list : [];
+        rebuildRemoteItemLocks();
+        applyRemoteItemLocksToDom();
+        if (lockBlockedItemKeys.size > 0) {
+            Array.from(lockBlockedItemKeys).forEach((key) => {
+                if (!remoteItemLocks.has(key)) lockBlockedItemKeys.delete(key);
+            });
+        }
+        renderCollabStatusBanner();
+        if (lockBlockedItemKeys.size === 0 && hasUnsavedChanges && !saveConflictActive && !editorReadOnly) {
+            scheduleSaveState();
+        }
+    }
+
+    function handleCollabConnectionState(state, info = {}) {
+        collabConnectionState = state;
+        if (state === 'connected') {
+            offlineDraftPending = Boolean(currentCapabilities.canEdit && loadOfflineOpsDraft(currentProjectId));
+            if (info && info.canResubmitDraft) {
+                resubmitOfflineDraft();
+            }
+        }
+        renderCollabStatusBanner();
+    }
+
+    async function resubmitOfflineDraft() {
+        if (!currentProjectId || isShareMode || !currentCapabilities.canEdit) return;
+        const projectId = currentProjectId;
+        const draft = loadOfflineOpsDraft(projectId);
+        if (!draft || draft.length === 0) {
+            offlineDraftPending = false;
+            return;
+        }
+        // 同一会话里若仍有未保存改动，直接重新 diff 全量提交，避免漏掉草稿之后的编辑
+        if (hasUnsavedChanges && lastSyncedSnapshot) {
+            offlineDraftPending = false;
+            scheduleSaveState();
+            return;
+        }
+        try {
+            const result = await ensureCollabClient().sendOps(projectId, draft);
+            if (currentProjectId !== projectId) return;
+            clearOfflineOpsDraft(projectId);
+            offlineDraftPending = false;
+            if (result && Number.isInteger(result.version)) currentProjectVersion = result.version;
+            if (result?.project) {
+                currentProject = result.project;
+                syncKnownServerImageIds(result.project.shots);
+                lastSyncedSnapshot = cloneSnapshot(result.project);
+                if (!hasUnsavedChanges) {
+                    applyProjectToEditor(result.project);
+                    switchToEditor({ syncHistory: false });
+                }
+            }
+            setSaveStatusState('saved');
+            renderCollabStatusBanner();
+        } catch {
+            offlineDraftPending = true;
+            saveOfflineOpsDraft(projectId, draft);
+            renderCollabStatusBanner();
+        }
+    }
+
+    function createSaveStatusIndicator() {
+        const status = document.createElement('span');
+        status.className = 'save-status-indicator';
+        status.setAttribute('role', 'status');
+        status.setAttribute('aria-live', 'polite');
+        const dot = document.createElement('span');
+        dot.className = 'save-status-dot';
+        dot.setAttribute('aria-hidden', 'true');
+        const label = document.createElement('span');
+        label.className = 'save-status-label';
+        label.textContent = '已保存';
+        status.append(dot, label);
+        saveStatusElement = status;
+        return status;
+    }
+
+    function buildMultiCollabBanner(members) {
+        if (!editLockBanner) return;
+        editLockBanner.innerHTML = '';
+        saveStatusElement = null;
+        editLockBanner.classList.remove('hidden', 'has-actions', 'has-readonly-status');
+        editLockBanner.classList.add('has-editor', 'has-save-status', 'is-multi-collab');
+        editLockBanner.dataset.tone = 'editing';
+
+        const main = document.createElement('div');
+        main.className = 'edit-lock-main';
+        const stack = document.createElement('div');
+        stack.className = 'edit-lock-avatar-stack';
+        const visible = members.slice(0, 3);
+        visible.forEach((member) => {
+            stack.appendChild(createAvatarElement({
+                name: member.displayName || member.username || '',
+                username: member.username || '',
+                avatarUrl: member.avatarUrl || '',
+                className: 'edit-lock-stack-avatar'
+            }));
+        });
+        if (members.length > visible.length) {
+            const more = document.createElement('span');
+            more.className = 'edit-lock-avatar-more';
+            more.textContent = `+${members.length - visible.length}`;
+            stack.appendChild(more);
+        }
+        main.appendChild(stack);
+
+        const text = document.createElement('span');
+        text.className = 'edit-lock-message';
+        const count = document.createElement('span');
+        count.className = 'edit-lock-name';
+        count.textContent = `${members.length} 人协同中`;
+        text.appendChild(count);
+        main.appendChild(text);
+        main.appendChild(createSaveStatusIndicator());
+        editLockBanner.appendChild(main);
+        editLockBanner.title = members
+            .map((member) => member.displayName || member.username || '')
+            .filter(Boolean)
+            .join('、');
+        renderSaveStatus();
+        syncEditLockCompactMode();
+    }
+
+    function renderCollabStatusBanner() {
+        if (!editLockBanner || isShareMode || isMobileView) return;
+        if (!currentProjectId || saveConflictActive) return;
+
+        const self = accessContext?.user || {};
+        const selfName = self.displayName || self.username || '我';
+        const canEdit = Boolean(currentCapabilities.canEdit);
+
+        if (!canEdit) {
+            const editors = activeCollaborators.filter((member) => member && member.canEdit);
+            const holder = editors[0] || null;
+            if (holder) {
+                setLockBanner('', {
+                    editor: {
+                        name: holder.displayName || holder.username || '',
+                        username: holder.username || '',
+                        avatarUrl: holder.avatarUrl || ''
+                    },
+                    stateText: '正在编辑',
+                    showReadonlyStatus: true
+                });
+            } else {
+                setLockBanner('你对该项目拥有只读权限。');
+            }
+            return;
+        }
+
+        if (collabConnectionState === 'reconnecting' || offlineDraftPending) {
+            setLockBanner('网络已断开，改动已暂存本地，正在重连…', { tone: 'offline' });
+            return;
+        }
+
+        if (activeCollaborators.length > 1) {
+            buildMultiCollabBanner(activeCollaborators);
+            return;
+        }
+
+        setLockBanner('', {
+            showSaveStatus: true,
+            editor: {
+                name: selfName,
+                username: self.username || '',
+                avatarUrl: self.avatarUrl || ''
+            },
+            stateText: '正在编辑'
+        });
+    }
+
+    function setCardControlsDisabled(card, disabled) {
+        card.querySelectorAll('[contenteditable]').forEach((el) => {
+            el.setAttribute('contenteditable', disabled ? 'false' : (editorReadOnly ? 'false' : 'true'));
+            el.setAttribute('aria-readonly', (disabled || editorReadOnly) ? 'true' : 'false');
+        });
+        card.querySelectorAll('input, select, button').forEach((control) => {
+            if (control.closest('.card-remote-lock-badge')) return;
+            control.disabled = disabled ? true : Boolean(editorReadOnly);
+        });
+    }
+
+    function renderCardLockBadge(card, lock, itemKey) {
+        let badge = card.querySelector(':scope > .card-remote-lock-badge');
+        if (!badge) {
+            badge = document.createElement('div');
+            badge.className = 'card-remote-lock-badge';
+            card.appendChild(badge);
+        }
+        badge.innerHTML = '';
+        const name = lock.displayName || lock.username || '协作者';
+        badge.appendChild(createAvatarElement({
+            name,
+            username: lock.username || '',
+            avatarUrl: lock.avatarUrl || '',
+            className: 'card-remote-lock-avatar'
+        }));
+        const label = document.createElement('span');
+        label.className = 'card-remote-lock-label';
+        label.textContent = `${name}正在编辑`;
+        badge.appendChild(label);
+        if (currentCapabilities.canForceLock) {
+            const takeover = document.createElement('button');
+            takeover.type = 'button';
+            takeover.className = 'card-remote-lock-takeover';
+            takeover.textContent = '接管';
+            takeover.title = `强制接管 ${name} 的编辑`;
+            takeover.addEventListener('click', (event) => {
+                event.stopPropagation();
+                event.preventDefault();
+                forceTakeoverCardLock(itemKey);
+            });
+            badge.appendChild(takeover);
+        }
+    }
+
+    async function forceTakeoverCardLock(itemKey) {
+        if (!collabClient) return;
+        const result = await collabClient.claimLock(itemKey, { force: true });
+        if (result && result.ok) {
+            remoteItemLocks.delete(itemKey);
+            applyRemoteItemLocksToDom();
+            activeLockItemKey = itemKey;
+        } else if (result && result.lock) {
+            showClipboardToast(`${result.lock.displayName || result.lock.username || '协作者'} 正在编辑该卡片`);
+        }
+    }
+
+    function applyMetaLockToDom() {
+        const metaLock = remoteItemLocks.get('meta');
+        const locked = Boolean(metaLock) && !editorReadOnly;
+        const name = metaLock ? (metaLock.displayName || metaLock.username || '协作者') : '';
+        if (projectInput) {
+            projectInput.readOnly = editorReadOnly || locked;
+            if (locked) projectInput.title = `${name}正在编辑项目信息`;
+            else projectInput.removeAttribute('title');
+        }
+        if (aspectRatioSelect) {
+            aspectRatioSelect.disabled = editorReadOnly || locked;
+            if (locked) aspectRatioSelect.title = `${name}正在编辑项目信息`;
+            else aspectRatioSelect.removeAttribute('title');
+        }
+        if (projectHeader) projectHeader.classList.toggle('is-meta-remote-locked', locked);
+    }
+
+    function applyRemoteItemLocksToDom() {
+        if (!storyboardGrid) return;
+        storyboardGrid.querySelectorAll('.shot-card, .scene-divider').forEach((card) => {
+            const cardId = normalizeCardId(card.dataset.cardId);
+            const itemKey = cardId ? `card:${cardId}` : '';
+            const lock = itemKey ? remoteItemLocks.get(itemKey) : null;
+            if (lock) {
+                card.classList.add('is-remote-locked');
+                setCardControlsDisabled(card, true);
+                renderCardLockBadge(card, lock, itemKey);
+            } else {
+                card.classList.remove('is-remote-locked');
+                const badge = card.querySelector(':scope > .card-remote-lock-badge');
+                if (badge) badge.remove();
+                setCardControlsDisabled(card, false);
+            }
+        });
+        applyMetaLockToDom();
+    }
+
+    function getCardLockInfo(target) {
+        if (!(target instanceof Element)) return null;
+        const card = target.closest('.shot-card, .scene-divider');
+        if (!card || !storyboardGrid.contains(card)) return null;
+        const cardId = normalizeCardId(card.dataset.cardId);
+        if (!cardId) return null;
+        return { card, cardId, itemKey: `card:${cardId}` };
+    }
+
+    function claimCardLock(itemKey) {
+        if (!collabClient || editorReadOnly || isShareMode || !itemKey) return;
+        if (remoteItemLocks.has(itemKey)) return;
+        if (activeLockItemKey && activeLockItemKey !== itemKey) {
+            const previous = activeLockItemKey;
+            if (focusReleaseTimer) { clearTimeout(focusReleaseTimer); focusReleaseTimer = null; }
+            focusReleaseTimer = setTimeout(() => {
+                focusReleaseTimer = null;
+                if (activeLockItemKey !== previous) releaseCardLock(previous);
+            }, 250);
+        }
+        activeLockItemKey = itemKey;
+        collabClient.claimLock(itemKey).then((result) => {
+            if (result && result.ok === false && result.lock) {
+                remoteItemLocks.set(itemKey, result.lock);
+                applyRemoteItemLocksToDom();
+                showClipboardToast(`${result.lock.displayName || result.lock.username || '协作者'} 正在编辑该卡片`);
+            }
+        }).catch(() => {});
+    }
+
+    function releaseCardLock(itemKey) {
+        if (!collabClient || !itemKey) return;
+        if (activeLockItemKey === itemKey) activeLockItemKey = '';
+        collabClient.releaseLock(itemKey).catch(() => {});
+    }
+
+    function scheduleReleaseCard(itemKey) {
+        if (!itemKey) return;
+        if (focusReleaseTimer) { clearTimeout(focusReleaseTimer); focusReleaseTimer = null; }
+        focusReleaseTimer = setTimeout(() => {
+            focusReleaseTimer = null;
+            if (activeLockItemKey !== itemKey) return;
+            activeLockItemKey = '';
+            releaseCardLock(itemKey);
+        }, 250);
+    }
+
+    function handleStoryboardPointerDown(event) {
+        if (editorReadOnly || isShareMode) return;
+        const target = event.target;
+        if (!(target instanceof Element)) return;
+        if (target.closest('.card-remote-lock-badge')) return;
+        const info = getCardLockInfo(target);
+        if (!info) return;
+        if (remoteItemLocks.has(info.itemKey)) {
+            event.preventDefault();
+            event.stopPropagation();
+            const lock = remoteItemLocks.get(info.itemKey);
+            showClipboardToast(`${lock?.displayName || lock?.username || '协作者'} 正在编辑该卡片`);
+            return;
+        }
+        claimCardLock(info.itemKey);
+    }
+
+    function handleStoryboardFocusIn(event) {
+        if (editorReadOnly || isShareMode) return;
+        const info = getCardLockInfo(event.target);
+        if (!info) return;
+        if (remoteItemLocks.has(info.itemKey)) {
+            if (typeof event.target.blur === 'function') event.target.blur();
+            const lock = remoteItemLocks.get(info.itemKey);
+            showClipboardToast(`${lock?.displayName || lock?.username || '协作者'} 正在编辑该卡片`);
+            return;
+        }
+        claimCardLock(info.itemKey);
+    }
+
+    function handleStoryboardFocusOut(event) {
+        if (editorReadOnly || isShareMode) return;
+        const info = getCardLockInfo(event.target);
+        if (!info) return;
+        const next = event.relatedTarget;
+        if (next instanceof Element && info.card.contains(next)) return;
+        if (next === null) return; // 点击非聚焦控件时交由 pointerdown 处理
+        if (next instanceof Element && storyboardGrid.contains(next)) return; // 另一张卡由它的 focusin 处理
+        scheduleReleaseCard(info.itemKey);
+    }
+
+    function claimMetaLock() {
+        if (!collabClient || editorReadOnly || isShareMode) return;
+        if (remoteItemLocks.has('meta')) return;
+        collabClient.claimLock('meta').then((result) => {
+            if (result && result.ok === false && result.lock) {
+                remoteItemLocks.set('meta', result.lock);
+                applyMetaLockToDom();
+                showClipboardToast(`${result.lock.displayName || result.lock.username || '协作者'} 正在编辑项目信息`);
+            }
+        }).catch(() => {});
+    }
+
+    function scheduleReleaseMeta() {
+        if (metaReleaseTimer) { clearTimeout(metaReleaseTimer); metaReleaseTimer = null; }
+        metaReleaseTimer = setTimeout(() => {
+            metaReleaseTimer = null;
+            const active = document.activeElement;
+            if (active === projectInput || active === sceneInput || active === aspectRatioSelect) return;
+            if (collabClient) collabClient.releaseLock('meta').catch(() => {});
+        }, 300);
+    }
+
+    function claimOrderLock() {
+        if (!collabClient || editorReadOnly || isShareMode || orderLockHeld) return;
+        orderLockHeld = true;
+        collabClient.claimLock('order').then((result) => {
+            if (result && result.ok === false && result.lock) {
+                orderLockHeld = false;
+                showClipboardToast(`${result.lock.displayName || result.lock.username || '协作者'} 正在调整排序`);
+            }
+        }).catch(() => { orderLockHeld = false; });
+    }
+
+    function releaseOrderLock() {
+        if (!collabClient || !orderLockHeld) return;
+        orderLockHeld = false;
+        collabClient.releaseLock('order').catch(() => {});
+    }
+
+    function claimRundownLock() {
+        if (!collabClient || editorReadOnly || isShareMode || rundownLockHeld) return;
+        rundownLockHeld = true;
+        collabClient.claimLock('rundown').then((result) => {
+            if (result && result.ok === false && result.lock) {
+                rundownLockHeld = false;
+                showClipboardToast(`${result.lock.displayName || result.lock.username || '协作者'} 正在编辑 Rundown`);
+            }
+        }).catch(() => { rundownLockHeld = false; });
+    }
+
+    function releaseRundownLock() {
+        if (!collabClient || !rundownLockHeld) return;
+        rundownLockHeld = false;
+        collabClient.releaseLock('rundown').catch(() => {});
+    }
+
+    function isMetaFocused() {
+        const active = document.activeElement;
+        if (!active) return false;
+        return active === projectInput || active === sceneInput || active === aspectRatioSelect;
+    }
+
+    function stableStringifyLocal(value) {
+        if (value === null || typeof value !== 'object') return JSON.stringify(value === undefined ? null : value);
+        if (Array.isArray(value)) return `[${value.map((item) => stableStringifyLocal(item)).join(',')}]`;
+        return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${stableStringifyLocal(value[key])}`).join(',')}}`;
+    }
+
+    function itemsContentEqualLocal(left, right) {
+        const a = { ...left };
+        const b = { ...right };
+        const sameImageId = String(left?.imageId || '') === String(right?.imageId || '');
+        if (sameImageId && typeof right?.imageSrc === 'string' && !right.imageSrc.startsWith('data:')) {
+            delete a.imageSrc;
+            delete b.imageSrc;
+        }
+        return stableStringifyLocal(a) === stableStringifyLocal(b);
+    }
+
+    function isRemoteItemUnchanged(el, item) {
+        const local = serializeStoryboardItem(el);
+        if (!local) return false;
+        return itemsContentEqualLocal(local, item);
+    }
+
+    function reconcileRemoteStoryboard(project, protectedCardIds) {
+        const remoteShots = (Array.isArray(project?.shots) ? project.shots : []).map((shot) => normalizeSnapshotShot(shot));
+        const remoteIds = new Set(remoteShots.map((item) => normalizeCardId(item?.cardId)).filter(Boolean));
+        const existing = new Map();
+        storyboardGrid.querySelectorAll(':scope > .shot-card, :scope > .scene-divider').forEach((el) => {
+            const id = normalizeCardId(el.dataset.cardId);
+            if (id && !existing.has(id)) existing.set(id, el);
+        });
+
+        remoteShots.forEach((item) => {
+            const id = normalizeCardId(item?.cardId);
+            if (!id) return;
+            const isDivider = isSceneDividerShot(item);
+            const current = existing.get(id);
+            if (current) {
+                if (protectedCardIds.has(id)) return;
+                if (isRemoteItemUnchanged(current, item)) return;
+                const replacement = isDivider
+                    ? addSceneDivider({ animate: false, shouldSave: false, dividerData: item })
+                    : addShot(false, item);
+                if (replacement) {
+                    if (current.isConnected) current.replaceWith(replacement);
+                    existing.set(id, replacement);
+                }
+                return;
+            }
+            // 本地已删除（受保护）的卡片不要被远端重新创建，保留删除意图待下次保存
+            if (protectedCardIds.has(id)) return;
+            const created = isDivider
+                ? addSceneDivider({ animate: false, shouldSave: false, dividerData: item })
+                : addShot(false, item);
+            if (created) existing.set(id, created);
+        });
+        existing.forEach((el, id) => {
+            if (!remoteIds.has(id) && !protectedCardIds.has(id) && el.isConnected) {
+                el.remove();
+            }
+        });
+
+        // 仅移动错位节点，按远端顺序重排，尽量不打断当前焦点
+        const desired = remoteShots
+            .map((item) => existing.get(normalizeCardId(item?.cardId)))
+            .filter((el) => el && el.isConnected);
+        desired.forEach((node, index) => {
+            const prev = index > 0 ? desired[index - 1] : null;
+            if (prev) {
+                if (node.previousElementSibling === prev) return;
+                storyboardGrid.insertBefore(node, prev.nextElementSibling);
+            } else {
+                const first = storyboardGrid.firstElementChild;
+                if (first === node) return;
+                storyboardGrid.insertBefore(node, first);
+            }
+        });
+    }
+
+    function updateBaselineFromRemote(project) {
+        // 基线始终代表“服务端最新状态”。受保护的本地改动不在 DOM 上被覆盖，
+        // 但仍会相对新基线呈现为差异，下一次保存时自然提交。
+        lastSyncedSnapshot = cloneSnapshot(project);
+    }
+
+    function applyRemoteProjectUpdate(payload) {
+        if (!payload || !payload.project) return;
+        if (payload.actorClientId && payload.actorClientId === PROJECT_PRESENCE_ID) return;
+        const project = payload.project;
+        if (!currentProjectId || project.id !== currentProjectId) return;
+        if (isShareMode) return;
+
+        const localSnapshot = buildStateSnapshot();
+        const localDiff = lastSyncedSnapshot ? computeProjectDiffOps(lastSyncedSnapshot, localSnapshot) : [];
+        const protectedCardIds = new Set();
+        const focusInfo = getCardLockInfo(document.activeElement);
+        if (focusInfo) protectedCardIds.add(focusInfo.cardId);
+        if (collabClient && typeof collabClient.getHeldLocks === 'function') {
+            collabClient.getHeldLocks().forEach((key) => {
+                if (typeof key === 'string' && key.startsWith('card:')) protectedCardIds.add(key.slice(5));
+            });
+        }
+        if (activeLockItemKey.startsWith('card:')) protectedCardIds.add(activeLockItemKey.slice(5));
+        localDiff.forEach((op) => {
+            if (op.type === 'upsert-item' && op.item && op.item.cardId) protectedCardIds.add(op.item.cardId);
+            if (op.type === 'delete-items') (op.cardIds || []).forEach((id) => protectedCardIds.add(id));
+        });
+        const localMetaChanged = localDiff.some((op) => op.type === 'update-meta');
+        const localRundownChanged = localDiff.some((op) => op.type === 'update-rundown');
+
+        isRestoringState = true;
+        try {
+            if (!localMetaChanged && !isMetaFocused()) {
+                if (projectInput && projectInput.value !== (project.name || '')) projectInput.value = project.name || '';
+                if (sceneInput && sceneInput.value !== (project.scene || '')) sceneInput.value = project.scene || '';
+                const aspect = project.aspectRatio || '16/9';
+                if (aspectRatioSelect && aspectRatioSelect.value !== aspect) {
+                    aspectRatioSelect.value = aspect;
+                    document.documentElement.style.setProperty('--shot-aspect', aspect);
+                }
+            }
+            reconcileRemoteStoryboard(project, protectedCardIds);
+            if (!localRundownChanged && getActiveHistoryView() !== 'rundown') {
+                currentRundown = project.rundown || { version: 1, days: [] };
+                try { rundownController.acceptSavedRundown(currentRundown); } catch { /* ignore */ }
+            }
+            if (payload.version !== undefined) currentProjectVersion = payload.version;
+            currentProject = { ...(currentProject || {}), ...project };
+            updateBaselineFromRemote(project);
+        } finally {
+            isRestoringState = false;
+        }
+        updateShotNumbers();
+        applyEditorAccess();
+        renderCollabStatusBanner();
+    }
+
     async function openProject(projectId, options = {}) {
         const {
             syncHistory = true,
@@ -5262,35 +6372,27 @@ document.addEventListener('DOMContentLoaded', async () => {
             switchToEditor({ syncHistory: true, replaceHistory: true });
             return false;
         }
-        await releaseCurrentLock();
+        // 断开旧项目的实时通道与单卡锁
+        teardownCollab();
         await releaseProjectPresence();
         const project = await apiRequest(`/api/projects/${normalizedProjectId}`);
         editLeaseToken = '';
         saveConflictActive = false;
         applyProjectToEditor(project);
+        // 记录归一化后的基线快照，并同步初始单卡锁
+        lastSyncedSnapshot = cloneSnapshot(project);
+        currentProjectItemLocks = Array.isArray(project.itemLocks) ? project.itemLocks : [];
+        rebuildRemoteItemLocks();
         switchToEditor({ syncHistory, replaceHistory });
         await startProjectPresence();
-        if (project.capabilities?.canEdit && !isMobileView) {
-            await acquireCurrentProjectLock(false);
-        } else if (isMobileView) {
-            // 手机查看模式：不申请编辑锁，避免顶掉桌面端/协作者；横幅也不展示
-            applyEditorAccess();
-        } else {
-            if (project.accessRole !== 'anonymous' && project.editLock?.held) {
-                const holder = project.editLock.displayName || project.editLock.username || '另一位用户';
-                setLockBanner('', {
-                    editor: {
-                        name: holder,
-                        username: project.editLock.username || '',
-                        avatarUrl: project.editLock.avatarUrl || ''
-                    },
-                    stateText: '正在编辑',
-                    showReadonlyStatus: true
-                });
-            } else {
-                setLockBanner(project.accessRole === 'anonymous' ? '匿名只读分享' : '你对该项目拥有只读权限。');
+        // 非匿名分享：建立 SSE 实时通道（不再抢整本编辑锁）
+        ensureCollabClient().connect(project.id);
+        applyEditorAccess();
+        if (!isMobileView) {
+            if (currentCapabilities.canEdit) {
+                setSaveStatusState(hasUnsavedChanges ? 'unsaved' : 'saved');
             }
-            applyEditorAccess();
+            renderCollabStatusBanner();
         }
         return true;
     }
@@ -5305,6 +6407,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             dragClass: 'sortable-drag',
             onStart: function (evt) {
                 clearTextSelection();
+                claimOrderLock();
                 if (hoveredShotUnitId) {
                     setShotGroupHoverState(hoveredShotUnitId, false);
                 }
@@ -5325,6 +6428,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
                 updateShotNumbers();
                 commitEditorChange('调整排序');
+                releaseOrderLock();
 
                 if (evt.item) {
                     evt.item.classList.add('drag-settled');
@@ -5367,6 +6471,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         card.dataset.shotUnitId = typeof shotData?.shotUnitId === 'string' && shotData.shotUnitId.trim()
             ? shotData.shotUnitId.trim()
             : createShotUnitId();
+        card.dataset.cardId = normalizeCardId(shotData?.cardId) || createStableCardId('card-');
 
         const radios = clone.querySelectorAll('input[type="radio"]');
         const uniqueId = `camera-move-${Date.now()}-${shotCount}`;
@@ -5810,6 +6915,32 @@ document.addEventListener('DOMContentLoaded', async () => {
         event.stopPropagation();
         toggleShotCardSelection(card, event.clientX, event.clientY);
     }, true);
+
+    // —— 单卡占位锁交互 ——
+    storyboardGrid.addEventListener('pointerdown', handleStoryboardPointerDown, true);
+    storyboardGrid.addEventListener('focusin', handleStoryboardFocusIn, true);
+    storyboardGrid.addEventListener('focusout', handleStoryboardFocusOut, true);
+    [projectInput, sceneInput, aspectRatioSelect].forEach((control) => {
+        if (!control) return;
+        control.addEventListener('pointerdown', claimMetaLock);
+        control.addEventListener('focus', claimMetaLock);
+        control.addEventListener('blur', scheduleReleaseMeta);
+    });
+    document.addEventListener('pointerdown', (event) => {
+        if (editorReadOnly || isShareMode) return;
+        const target = event.target;
+        if (!(target instanceof Element)) return;
+        if (target.closest('.card-remote-lock-badge')) return;
+        const inCard = Boolean(target.closest('.shot-card, .scene-divider'));
+        const inMeta = target === projectInput || target === sceneInput || target === aspectRatioSelect
+            || Boolean(target.closest('#aspect-ratio-select'));
+        if (!inCard && activeLockItemKey) {
+            scheduleReleaseCard(activeLockItemKey);
+        }
+        if (!inMeta) {
+            scheduleReleaseMeta();
+        }
+    }, true);
     function resolveHistoryShortcut(event) {
         if (event.isComposing || event.keyCode === 229 || event.altKey) {
             return null;
@@ -6018,6 +7149,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         resetProjectHistoryState();
         await releaseCurrentLock();
         await releaseProjectPresence();
+        teardownCollab();
         switchToHome({ syncHistory, replaceHistory });
         await refreshProjects();
         return true;
@@ -6133,8 +7265,14 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
         releaseCurrentLock();
         releaseProjectPresence();
+        teardownCollab();
     });
-    window.addEventListener('storyboard-before-logout', () => { releaseCurrentLock(); releaseProjectPresence(); });
+    window.addEventListener('pagehide', () => {
+        if (collabClient) {
+            try { collabClient.disconnect(); } catch { /* ignore */ }
+        }
+    });
+    window.addEventListener('storyboard-before-logout', () => { releaseCurrentLock(); releaseProjectPresence(); teardownCollab(); });
 
     async function applyRoute(route, options = {}) {
         const { syncHistory = true, replaceHistory = false, flushSave = true } = options;
