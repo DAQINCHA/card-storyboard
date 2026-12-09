@@ -1119,3 +1119,57 @@ test('rolls back a failed migration and can restore a checksummed backup', async
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test('lists member candidates and batches member role updates atomically', async () => {
+  await withServer(async (baseUrl) => {
+    const admin = await login(baseUrl);
+    await createAccount(baseUrl, admin, 'batch.alpha');
+    await createAccount(baseUrl, admin, 'batch.beta');
+    const project = await (await api(baseUrl, admin, '/api/projects', { method: 'POST', body: { name: 'Batch members' } })).json();
+
+    const initialCandidates = await api(baseUrl, admin, `/api/projects/${project.id}/member-candidates`);
+    assert.equal(initialCandidates.status, 200);
+    const initialList = await initialCandidates.json();
+    assert.deepEqual(initialList.map((candidate) => candidate.username), ['batch.alpha', 'batch.beta']);
+    assert.ok(initialList.every((candidate) => candidate.role === null));
+    assert.ok(initialList.every((candidate) => Object.keys(candidate).sort().join(',') === 'displayName,id,role,username'));
+
+    const batchAdd = await api(baseUrl, admin, `/api/projects/${project.id}/members`, {
+      method: 'POST', body: { usernames: ['batch.alpha', 'batch.beta'], role: 'editor' }
+    });
+    assert.equal(batchAdd.status, 200, await batchAdd.clone().text());
+    const addedMembers = await batchAdd.json();
+    assert.equal(addedMembers.find((member) => member.username === 'batch.alpha').role, 'editor');
+    assert.equal(addedMembers.find((member) => member.username === 'batch.beta').role, 'editor');
+
+    const refreshedCandidates = await (await api(baseUrl, admin, `/api/projects/${project.id}/member-candidates`)).json();
+    assert.deepEqual(refreshedCandidates.map((candidate) => `${candidate.username}:${candidate.role}`), ['batch.alpha:editor', 'batch.beta:editor']);
+
+    const editor = await activateAccount(baseUrl, 'batch.alpha');
+    const viewer = await activateAccount(baseUrl, 'batch.beta');
+    assert.equal((await api(baseUrl, editor, `/api/projects/${project.id}/member-candidates`)).status, 404);
+    assert.equal((await api(baseUrl, viewer, `/api/projects/${project.id}/member-candidates`)).status, 404);
+
+    const batchUpdate = await api(baseUrl, admin, `/api/projects/${project.id}/members`, {
+      method: 'POST', body: { usernames: ['batch.alpha', 'batch.beta'], role: 'viewer' }
+    });
+    assert.equal(batchUpdate.status, 200, await batchUpdate.clone().text());
+    const updatedMembers = await batchUpdate.json();
+    assert.equal(updatedMembers.find((member) => member.username === 'batch.alpha').role, 'viewer');
+    assert.equal(updatedMembers.find((member) => member.username === 'batch.beta').role, 'viewer');
+
+    const emptyBatch = await api(baseUrl, admin, `/api/projects/${project.id}/members`, {
+      method: 'POST', body: { usernames: [], role: 'editor' }
+    });
+    assert.equal(emptyBatch.status, 400);
+    assert.equal((await emptyBatch.json()).code, 'invalid_username');
+
+    const rollbackBatch = await api(baseUrl, admin, `/api/projects/${project.id}/members`, {
+      method: 'POST', body: { usernames: ['batch.alpha', 'batch.missing'], role: 'editor' }
+    });
+    assert.equal(rollbackBatch.status, 404);
+    const membersAfterRollback = await (await api(baseUrl, admin, `/api/projects/${project.id}/members`)).json();
+    assert.equal(membersAfterRollback.find((member) => member.username === 'batch.alpha').role, 'viewer');
+    assert.equal(membersAfterRollback.some((member) => member.username === 'batch.missing'), false);
+  });
+});

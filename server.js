@@ -636,20 +636,33 @@ function createStoryboardStore(databasePath) {
       .map((row) => ({ id: row.id, username: row.username, displayName: row.display_name, role: row.role, createdAt: row.created_at, updatedAt: row.updated_at }));
   }
 
-  function addOrUpdateMember(projectId, user, username, role) {
+  function listMemberCandidates(projectId, user) {
+    requireProjectAccess(projectId, user, 'manage');
+    return db.prepare(`SELECT u.id, u.username, u.display_name, COALESCE(pm.role, '') AS role FROM users u LEFT JOIN project_members pm ON pm.project_id = ? AND pm.user_id = u.id WHERE u.is_active = 1 AND u.id != ? AND COALESCE(pm.role, '') != 'owner' ORDER BY LOWER(u.username), u.username`).all(projectId, user.id)
+      .map((row) => ({ id: row.id, username: row.username, displayName: row.display_name, role: row.role || null }));
+  }
+
+  function addOrUpdateMembers(projectId, user, usernames, role) {
     requireProjectAccess(projectId, user, 'manage');
     if (!['editor', 'viewer'].includes(role)) throw new HttpError(400, 'Invalid member role', 'invalid_role');
-    const target = getUserByUsername(username);
-    if (!target || !target.is_active || target.id === user.id) throw new HttpError(404, 'Account is unavailable', 'account_unavailable');
+    const uniqueUsernames = Array.from(new Set(usernames));
     const now = Date.now();
     transaction(() => {
-      const existing = db.prepare('SELECT role FROM project_members WHERE project_id = ? AND user_id = ?').get(projectId, target.id);
-      if (existing?.role === 'owner') throw new HttpError(409, 'Project owner role cannot be changed here', 'owner_role_protected');
-      db.prepare(`INSERT INTO project_members (project_id, user_id, role, created_by_user_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (project_id, user_id) DO UPDATE SET role = excluded.role, updated_at = excluded.updated_at`).run(projectId, target.id, role, user.id, now, now);
-      if (role === 'viewer') db.prepare('DELETE FROM project_edit_locks WHERE project_id = ? AND user_id = ?').run(projectId, target.id);
-      audit(existing ? 'project_member_updated' : 'project_member_added', { actorUserId: user.id, targetUserId: target.id, projectId, metadata: { role } });
+      uniqueUsernames.forEach((username) => {
+        const target = getUserByUsername(username);
+        if (!target || !target.is_active || target.id === user.id) throw new HttpError(404, 'Account is unavailable', 'account_unavailable');
+        const existing = db.prepare('SELECT role FROM project_members WHERE project_id = ? AND user_id = ?').get(projectId, target.id);
+        if (existing?.role === 'owner') throw new HttpError(409, 'Project owner role cannot be changed here', 'owner_role_protected');
+        db.prepare(`INSERT INTO project_members (project_id, user_id, role, created_by_user_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (project_id, user_id) DO UPDATE SET role = excluded.role, updated_at = excluded.updated_at`).run(projectId, target.id, role, user.id, now, now);
+        if (role === 'viewer') db.prepare('DELETE FROM project_edit_locks WHERE project_id = ? AND user_id = ?').run(projectId, target.id);
+        audit(existing ? 'project_member_updated' : 'project_member_added', { actorUserId: user.id, targetUserId: target.id, projectId, metadata: { role } });
+      });
     });
     return listMembers(projectId, user);
+  }
+
+  function addOrUpdateMember(projectId, user, username, role) {
+    return addOrUpdateMembers(projectId, user, [username], role);
   }
 
   function removeMember(projectId, user, targetUserId) {
@@ -880,7 +893,7 @@ function createStoryboardStore(databasePath) {
     },
     acquireLock, heartbeatLock, releaseLock, saveProject, deleteProject,
     touchProjectPresence, releaseProjectPresence, listActivePresenceUserIds,
-    listMembers, addOrUpdateMember, removeMember, transferOwnership,
+    listMembers, addOrUpdateMember, addOrUpdateMembers, listMemberCandidates, removeMember, transferOwnership,
     listShareLinks, createShareLink, revokeShareLink, getShare, getSharedProject,
     listUsers, createUser, registerUser, updateUser, deleteUser, resetUserPassword, changePassword,
     close() { db.close(); }
@@ -1153,11 +1166,24 @@ function createStoryboardApplication({
         if (request.method === 'DELETE') { store.releaseProjectPresence(projectId, auth.session, presenceId); return sendEmpty(response, 204); }
       }
 
+      const memberCandidatesMatch = /^\/api\/projects\/(\d+)\/member-candidates$/.exec(url.pathname);
+      if (memberCandidatesMatch && request.method === 'GET') {
+        const auth = authenticate(request);
+        return sendJson(response, 200, store.listMemberCandidates(Number(memberCandidatesMatch[1]), auth.user));
+      }
       const membersMatch = /^\/api\/projects\/(\d+)\/members$/.exec(url.pathname);
       if (membersMatch) {
         const auth = authenticate(request); const projectId = Number(membersMatch[1]);
         if (request.method === 'GET') return sendJson(response, 200, store.listMembers(projectId, auth.user));
-        if (request.method === 'POST') { requireCsrf(request, auth); const payload = await readJson(request); return sendJson(response, 200, store.addOrUpdateMember(projectId, auth.user, normalizeUsername(payload.username) || '', String(payload.role || ''))); }
+        if (request.method === 'POST') {
+          requireCsrf(request, auth); const payload = await readJson(request);
+          if (Array.isArray(payload.usernames)) {
+            const normalized = payload.usernames.map((username) => normalizeUsername(username));
+            if (normalized.length === 0 || normalized.some((username) => !username)) throw new HttpError(400, 'Username format is invalid', 'invalid_username');
+            return sendJson(response, 200, store.addOrUpdateMembers(projectId, auth.user, Array.from(new Set(normalized)), String(payload.role || '')));
+          }
+          return sendJson(response, 200, store.addOrUpdateMember(projectId, auth.user, normalizeUsername(payload.username) || '', String(payload.role || '')));
+        }
       }
       const memberMatch = /^\/api\/projects\/(\d+)\/members\/(\d+)$/.exec(url.pathname);
       if (memberMatch && request.method === 'DELETE') {
