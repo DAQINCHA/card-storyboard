@@ -355,6 +355,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         const hasContent = Boolean(message || options.stateText);
         editLockBanner.classList.toggle('hidden', !hasContent);
         editLockBanner.classList.toggle('has-save-status', Boolean(hasContent && options.showSaveStatus));
+        editLockBanner.classList.toggle('has-readonly-status', Boolean(hasContent && options.showReadonlyStatus));
         const hasActions = Boolean(hasContent && (options.force || options.reload || options.saveCopy));
         editLockBanner.classList.toggle('has-actions', hasActions);
         editLockBanner.classList.toggle('has-editor', Boolean(hasContent && options.editor));
@@ -422,6 +423,20 @@ document.addEventListener('DOMContentLoaded', async () => {
             saveStatusElement = status;
             main.appendChild(status);
             renderSaveStatus();
+        } else if (options.showReadonlyStatus) {
+            const status = document.createElement('span');
+            status.className = 'save-status-indicator';
+            status.dataset.state = 'readonly';
+            status.setAttribute('role', 'status');
+            status.setAttribute('aria-live', 'polite');
+            const dot = document.createElement('span');
+            dot.className = 'save-status-dot';
+            dot.setAttribute('aria-hidden', 'true');
+            const label = document.createElement('span');
+            label.className = 'save-status-label';
+            label.textContent = '只读';
+            status.append(dot, label);
+            main.appendChild(status);
         }
         editLockBanner.appendChild(main);
 
@@ -457,6 +472,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             if (options.editor?.name) titleParts.push(options.editor.name);
             titleParts.push(options.stateText);
             if (options.detailText) titleParts.push(options.detailText);
+            if (options.showReadonlyStatus) titleParts.push('（只读）');
         }
         editLockBanner.title = titleParts.length ? titleParts.join('') : message;
         if (tone === 'editing') editLockBanner.dataset.saveState = saveStatusState;
@@ -1048,7 +1064,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     avatarUrl: error.details?.avatarUrl || ''
                 },
                 stateText: '正在编辑',
-                detailText: '，当前以只读方式打开'
+                showReadonlyStatus: true
             });
             applyEditorAccess();
             return false;
@@ -5218,7 +5234,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                         avatarUrl: project.editLock.avatarUrl || ''
                     },
                     stateText: '正在编辑',
-                    detailText: '，当前以只读方式打开'
+                    showReadonlyStatus: true
                 });
             } else {
                 setLockBanner(project.accessRole === 'anonymous' ? '匿名只读分享' : '你对该项目拥有只读权限。');

@@ -121,7 +121,8 @@
 }
 
 .rundown-save-state[data-state="saving"],
-.save-status-indicator[data-state="saving"] {
+.save-status-indicator[data-state="saving"],
+.save-status-indicator[data-state="readonly"] {
     --save-state-dot: #d3a846;
     --save-state-text: #b7791f;
 }
@@ -4011,12 +4012,12 @@ body.is-sorting {
         bottom: 16px;
         left: 16px;
         width: auto;
-        max-width: min(460px, calc(100vw - 32px));
+        max-width: calc(100vw - 32px);
         flex-direction: row;
-        flex-wrap: wrap;
+        flex-wrap: nowrap;
         align-items: center;
-        gap: 0.45rem 0.6rem;
-        padding: 0.42rem 0.82rem;
+        gap: 0.4rem;
+        padding: 0.34rem 0.72rem 0.34rem 0.38rem;
         border-left-width: 1.5px;
         border-radius: 999px;
         box-shadow: 3px 3px 0 rgba(41, 40, 33, 0.22);
@@ -4067,7 +4068,8 @@ body.is-sorting {
         content: none;
     }
 
-    .edit-lock-banner.has-editor.has-save-status .edit-lock-avatar::after {
+    .edit-lock-banner.has-editor.has-save-status .edit-lock-avatar::after,
+    .edit-lock-banner.has-editor.has-readonly-status .edit-lock-avatar::after {
         content: '';
         position: absolute;
         right: 1px;
@@ -4078,6 +4080,10 @@ body.is-sorting {
         border-radius: 50%;
         border: 1.5px solid var(--card-bg);
         background: #62a875;
+    }
+
+    .edit-lock-banner.has-editor.has-readonly-status .edit-lock-avatar::after {
+        background: #d3a846;
     }
 
     .edit-lock-banner.has-editor[data-save-state="saving"] .edit-lock-avatar::after {
@@ -4512,6 +4518,11 @@ body.is-sorting {
         --shadow-sm: 4px 4px 0 rgba(0, 0, 0, 0.72);
         --shadow-md: 6px 6px 0 #8f7130;
         --shadow-lg: 8px 8px 0 rgba(0, 0, 0, 0.78);
+    }
+
+    .save-status-indicator[data-state="readonly"] {
+        --save-state-dot: #e6be58;
+        --save-state-text: #e6be58;
     }
 
     .clipboard-toast {
