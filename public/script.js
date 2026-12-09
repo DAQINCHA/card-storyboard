@@ -353,11 +353,28 @@ document.addEventListener('DOMContentLoaded', async () => {
         saveStatusElement = null;
         editLockBanner.classList.toggle('hidden', !message);
         editLockBanner.classList.toggle('has-save-status', Boolean(message && options.showSaveStatus));
-        if (!message) return;
+        const hasActions = Boolean(message && (options.force || options.reload || options.saveCopy));
+        editLockBanner.classList.toggle('has-actions', hasActions);
+        if (!message) {
+            delete editLockBanner.dataset.tone;
+            return;
+        }
+        let tone = 'readonly';
+        if (options.reload || options.saveCopy) {
+            tone = 'conflict';
+        } else if (options.force) {
+            tone = 'locked';
+        } else if (options.showSaveStatus) {
+            tone = 'editing';
+        }
+        editLockBanner.dataset.tone = tone;
+
+        const main = document.createElement('div');
+        main.className = 'edit-lock-main';
         const text = document.createElement('span');
         text.className = 'edit-lock-message';
         text.textContent = message;
-        editLockBanner.appendChild(text);
+        main.appendChild(text);
         if (options.showSaveStatus) {
             const status = document.createElement('span');
             status.className = 'save-status-indicator';
@@ -371,16 +388,20 @@ document.addEventListener('DOMContentLoaded', async () => {
             label.textContent = '已保存';
             status.append(dot, label);
             saveStatusElement = status;
-            editLockBanner.appendChild(status);
+            main.appendChild(status);
             renderSaveStatus();
         }
+        editLockBanner.appendChild(main);
+
+        const actions = hasActions ? document.createElement('div') : null;
+        if (actions) actions.className = 'edit-lock-actions';
         if (options.force) {
             const button = document.createElement('button');
             button.type = 'button';
             button.className = 'secondary-btn compact-btn';
             button.textContent = '强制接管';
             button.addEventListener('click', () => acquireCurrentProjectLock(true));
-            editLockBanner.appendChild(button);
+            (actions || editLockBanner).appendChild(button);
         }
         if (options.reload) {
             const button = document.createElement('button');
@@ -388,7 +409,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             button.className = 'secondary-btn compact-btn';
             button.textContent = '重新载入服务器版本';
             button.addEventListener('click', () => openProject(currentProjectId, { flushSave: false, replaceHistory: true }));
-            editLockBanner.appendChild(button);
+            (actions || editLockBanner).appendChild(button);
         }
         if (options.saveCopy) {
             const button = document.createElement('button');
@@ -396,8 +417,9 @@ document.addEventListener('DOMContentLoaded', async () => {
             button.className = 'secondary-btn compact-btn';
             button.textContent = '将本地内容另存为副本';
             button.addEventListener('click', saveLocalStateAsCopy);
-            editLockBanner.appendChild(button);
+            (actions || editLockBanner).appendChild(button);
         }
+        if (actions) editLockBanner.appendChild(actions);
     }
 
     function showTakeoverNotice(error) {
@@ -938,7 +960,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             saveConflictActive = false;
             takeoverNoticeShown = false;
             setSaveStatusState(hasUnsavedChanges ? 'unsaved' : 'saved');
-            setLockBanner('你正在编辑此项目。', { showSaveStatus: true });
+            setLockBanner('正在编辑', { showSaveStatus: true });
             applyEditorAccess();
             startLockHeartbeat();
             return true;
