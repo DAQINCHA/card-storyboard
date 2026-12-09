@@ -326,6 +326,54 @@ document.addEventListener('DOMContentLoaded', async () => {
         try { localStorage.setItem(ADMIN_PROJECT_GROUPS_KEY, JSON.stringify(groups)); } catch {}
     }
 
+    // 根据左侧空白区能否容纳完整单行内容，动态切换胶囊模式，确保状态文字永不换行。
+    function syncEditLockCompactMode() {
+        if (!editLockBanner) return;
+        if (editLockBanner.classList.contains('hidden')) {
+            editLockBanner.classList.remove('is-compact-pill');
+            return;
+        }
+        if (editLockBanner.dataset.tone === 'conflict') {
+            editLockBanner.classList.remove('is-compact-pill');
+            return;
+        }
+        const rootStyles = getComputedStyle(document.documentElement);
+        const desktopContentWidth = parseFloat(rootStyles.getPropertyValue('--desktop-content-width')) || 1505;
+        const availableWidth = Math.floor((window.innerWidth - desktopContentWidth) / 2 - 28);
+        if (availableWidth <= 0) {
+            editLockBanner.classList.add('is-compact-pill');
+            return;
+        }
+        const main = editLockBanner.querySelector('.edit-lock-main');
+        if (!main) {
+            editLockBanner.classList.remove('is-compact-pill');
+            return;
+        }
+        // 同步无闪烁测量：临时恢复完整单行布局，按自然宽度展开。
+        editLockBanner.classList.remove('is-compact-pill');
+        editLockBanner.classList.add('is-measuring');
+        const cs = getComputedStyle(editLockBanner);
+        const horizontalChrome = Math.ceil(
+            parseFloat(cs.paddingLeft) +
+            parseFloat(cs.paddingRight) +
+            parseFloat(cs.borderLeftWidth) +
+            parseFloat(cs.borderRightWidth)
+        );
+        const requiredWidth = main.scrollWidth + horizontalChrome;
+        editLockBanner.classList.remove('is-measuring');
+        const shouldCompact = requiredWidth > Math.min(420, availableWidth);
+        editLockBanner.classList.toggle('is-compact-pill', shouldCompact);
+    }
+
+    let pendingEditLockCompactRaf = 0;
+    window.addEventListener('resize', () => {
+        if (pendingEditLockCompactRaf) return;
+        pendingEditLockCompactRaf = requestAnimationFrame(() => {
+            pendingEditLockCompactRaf = 0;
+            syncEditLockCompactMode();
+        });
+    });
+
     function renderSaveStatus() {
         if (!saveStatusElement) return;
         const displayState = saveStatusState === 'error'
@@ -340,6 +388,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         saveStatusElement.querySelector('.save-status-label').textContent = labels[displayState];
         saveStatusElement.classList.remove('hidden');
         if (editLockBanner?.dataset.tone === 'editing') editLockBanner.dataset.saveState = displayState;
+        syncEditLockCompactMode();
     }
 
     function setSaveStatusState(state) {
@@ -363,6 +412,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             delete editLockBanner.dataset.tone;
             delete editLockBanner.dataset.saveState;
             editLockBanner.removeAttribute('title');
+            syncEditLockCompactMode();
             return;
         }
         let tone = 'readonly';
@@ -476,6 +526,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
         editLockBanner.title = titleParts.length ? titleParts.join('') : message;
         if (tone === 'editing') editLockBanner.dataset.saveState = saveStatusState;
+        syncEditLockCompactMode();
     }
 
     window.addEventListener('storyboard-avatar-updated', (event) => {

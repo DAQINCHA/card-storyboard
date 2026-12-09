@@ -3953,6 +3953,7 @@ body.is-sorting {
 }
 
 .edit-lock-banner[data-tone="conflict"] {
+    max-width: min(360px, calc(100vw - 32px));
     border-color: #b91c1c;
     border-left: 4px solid #dc4f43;
     background: color-mix(in srgb, #dc4f43 14%, var(--card-bg));
@@ -3962,9 +3963,20 @@ body.is-sorting {
 .edit-lock-main {
     display: flex;
     flex-direction: row;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
+    white-space: nowrap;
     align-items: center;
     gap: 0.45rem;
+}
+
+.edit-lock-banner[data-tone="conflict"] .edit-lock-main {
+    flex-wrap: wrap;
+    white-space: normal;
+}
+
+.edit-lock-banner.is-measuring {
+    width: max-content;
+    max-width: none;
 }
 
 .edit-lock-avatar.user-avatar {
@@ -4004,116 +4016,105 @@ body.is-sorting {
     text-align: center;
 }
 
-@media screen and (max-width: 1839px) {
-    .edit-lock-banner,
-    .edit-lock-banner[data-tone] {
-        top: auto;
-        right: auto;
-        bottom: 16px;
-        left: 16px;
-        width: auto;
-        max-width: calc(100vw - 32px);
-        flex-direction: row;
-        flex-wrap: nowrap;
-        align-items: center;
-        gap: 0.4rem;
-        padding: 0.34rem 0.72rem 0.34rem 0.38rem;
-        border-left-width: 1.5px;
-        border-radius: 999px;
-        box-shadow: 3px 3px 0 rgba(41, 40, 33, 0.22);
-    }
+/* 完整单行放不下时由 JS 动态加上 .is-compact-pill，切换为胶囊模式（不再依赖固定断点） */
+.edit-lock-banner.is-compact-pill,
+.edit-lock-banner.is-compact-pill[data-tone] {
+    flex-direction: row;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 0.4rem;
+    padding: 0.34rem 0.72rem 0.34rem 0.38rem;
+    border-left-width: 1.5px;
+    border-radius: 999px;
+    box-shadow: 3px 3px 0 rgba(41, 40, 33, 0.22);
+}
 
-    .edit-lock-banner[data-tone="editing"] {
-        border-color: #5f887c;
-    }
+.edit-lock-banner.is-compact-pill[data-tone="editing"] {
+    border-color: #5f887c;
+}
 
-    .edit-lock-banner[data-tone="readonly"] {
-        border-color: #d3a846;
-    }
+.edit-lock-banner.is-compact-pill[data-tone="readonly"] {
+    border-color: #d3a846;
+}
 
-    .edit-lock-banner.has-actions {
-        border-radius: var(--radius-md);
-        padding: 0.58rem 0.85rem;
-        flex-wrap: wrap;
-    }
+.edit-lock-banner.is-compact-pill.has-actions {
+    border-radius: var(--radius-md);
+    padding: 0.58rem 0.85rem;
+    flex-wrap: wrap;
+}
 
-    .edit-lock-main {
-        flex-direction: row;
-        flex-wrap: nowrap;
-        align-items: center;
-        min-width: 0;
-        gap: 0.4rem;
-    }
+.edit-lock-banner.is-compact-pill .edit-lock-main {
+    flex-direction: row;
+    flex-wrap: nowrap;
+    align-items: center;
+    min-width: 0;
+    gap: 0.4rem;
+}
 
-    .edit-lock-avatar.user-avatar {
-        width: 24px;
-        height: 24px;
-        font-size: 0.72rem;
-    }
+.edit-lock-banner.is-compact-pill .edit-lock-avatar.user-avatar {
+    width: 24px;
+    height: 24px;
+    font-size: 0.72rem;
+}
 
-    .edit-lock-banner.has-editor[data-tone="editing"] .edit-lock-name,
-    .edit-lock-banner.has-editor[data-tone="locked"] .edit-lock-name,
-    .edit-lock-banner.has-editor[data-tone="readonly"] .edit-lock-name,
-    .edit-lock-banner.has-editor[data-tone="editing"] .edit-lock-detail,
-    .edit-lock-banner.has-editor[data-tone="locked"] .edit-lock-detail,
-    .edit-lock-banner.has-editor[data-tone="readonly"] .edit-lock-detail {
-        display: none;
-    }
+.edit-lock-banner.is-compact-pill.has-editor[data-tone="editing"] .edit-lock-name,
+.edit-lock-banner.is-compact-pill.has-editor[data-tone="locked"] .edit-lock-name,
+.edit-lock-banner.is-compact-pill.has-editor[data-tone="readonly"] .edit-lock-name,
+.edit-lock-banner.is-compact-pill.has-editor[data-tone="editing"] .edit-lock-detail,
+.edit-lock-banner.is-compact-pill.has-editor[data-tone="locked"] .edit-lock-detail,
+.edit-lock-banner.is-compact-pill.has-editor[data-tone="readonly"] .edit-lock-detail {
+    display: none;
+}
 
-    .edit-lock-banner.has-editor .save-status-indicator:not([data-state="error"]) {
-        display: none;
-    }
+.edit-lock-banner.is-compact-pill.has-editor .save-status-indicator:not([data-state="error"]) {
+    display: none;
+}
 
-    .edit-lock-banner.has-editor.has-save-status .edit-lock-message::after {
-        content: none;
-    }
+.edit-lock-banner.is-compact-pill.has-editor.has-save-status .edit-lock-message::after {
+    content: none;
+}
 
-    .edit-lock-banner.has-editor.has-save-status .edit-lock-avatar::after,
-    .edit-lock-banner.has-editor.has-readonly-status .edit-lock-avatar::after {
-        content: '';
-        position: absolute;
-        right: 1px;
-        bottom: 1px;
-        z-index: 3;
-        width: 0.42rem;
-        height: 0.42rem;
-        border-radius: 50%;
-        border: 1.5px solid var(--card-bg);
-        background: #62a875;
-    }
+.edit-lock-banner.is-compact-pill.has-editor.has-save-status .edit-lock-avatar::after,
+.edit-lock-banner.is-compact-pill.has-editor.has-readonly-status .edit-lock-avatar::after {
+    content: '';
+    position: absolute;
+    right: 1px;
+    bottom: 1px;
+    z-index: 3;
+    width: 0.42rem;
+    height: 0.42rem;
+    border-radius: 50%;
+    border: 1.5px solid var(--card-bg);
+    background: #62a875;
+}
 
-    .edit-lock-banner.has-editor.has-readonly-status .edit-lock-avatar::after {
-        background: #d3a846;
-    }
+.edit-lock-banner.is-compact-pill.has-editor.has-readonly-status .edit-lock-avatar::after {
+    background: #d3a846;
+}
 
-    .edit-lock-banner.has-editor[data-save-state="saving"] .edit-lock-avatar::after {
-        background: #d3a846;
-    }
+.edit-lock-banner.is-compact-pill.has-editor[data-save-state="saving"] .edit-lock-avatar::after {
+    background: #d3a846;
+}
 
-    .edit-lock-banner.has-editor[data-save-state="error"] .edit-lock-avatar::after {
-        background: #dc4f43;
-    }
+.edit-lock-banner.is-compact-pill.has-editor[data-save-state="error"] .edit-lock-avatar::after {
+    background: #dc4f43;
+}
 
-    .edit-lock-banner.has-save-status .edit-lock-message::after {
-        content: '·';
-        margin-left: 0.4rem;
-        color: var(--text-muted);
-        font-weight: 400;
-    }
+.edit-lock-banner.is-compact-pill.has-save-status .edit-lock-message::after {
+    content: '·';
+    margin-left: 0.4rem;
+    color: var(--text-muted);
+    font-weight: 400;
+}
 
-    .edit-lock-actions {
-        flex-direction: row;
-        flex-wrap: wrap;
-        gap: 0.4rem;
-    }
+.edit-lock-banner.is-compact-pill .edit-lock-actions {
+    flex-direction: row;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+}
 
-    .edit-lock-actions .compact-btn {
-        width: auto;
-    }
-
-    .clipboard-toast {
-        bottom: 76px;
-    }
+.edit-lock-banner.is-compact-pill .edit-lock-actions .compact-btn {
+    width: auto;
 }
 
 .save-status-dot {
@@ -4945,6 +4946,10 @@ body.is-sorting {
         border-left-color: #dc4f43;
         background: color-mix(in srgb, #dc4f43 22%, #24251f);
         box-shadow: 4px 4px 0 #0b0c0a;
+    }
+
+    .edit-lock-banner.is-compact-pill[data-tone] {
+        box-shadow: 3px 3px 0 #0b0c0a;
     }
 }
 
