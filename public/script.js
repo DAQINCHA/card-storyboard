@@ -6008,8 +6008,20 @@ document.addEventListener('DOMContentLoaded', async () => {
         return popover;
     }
 
+    function orderCollaboratorsWithSelfFirst(members) {
+        const list = Array.isArray(members) ? members : [];
+        const currentUserId = Number(accessContext?.user?.id);
+        if (!Number.isFinite(currentUserId)) return list;
+        return [...list].sort((left, right) => {
+            const leftIsSelf = left?.userId != null && Number(left.userId) === currentUserId ? 0 : 1;
+            const rightIsSelf = right?.userId != null && Number(right.userId) === currentUserId ? 0 : 1;
+            return leftIsSelf - rightIsSelf;
+        });
+    }
+
     function buildMultiCollabBanner(members) {
         if (!editLockBanner) return;
+        const orderedMembers = orderCollaboratorsWithSelfFirst(members);
         editLockBanner.innerHTML = '';
         saveStatusElement = null;
         editLockBanner.classList.remove('hidden', 'has-actions', 'has-readonly-status');
