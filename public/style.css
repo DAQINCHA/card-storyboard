@@ -4647,37 +4647,48 @@ body.is-sorting {
 
 /* —— 窄屏胶囊态：头像栈 / 多人协同角点 —— */
 .edit-lock-banner.is-compact-pill .edit-lock-avatar-stack .user-avatar.edit-lock-stack-avatar {
-    width: 22px;
-    height: 22px;
+    width: 24px;
+    height: 24px;
     margin-left: -7px;
 }
 
+.edit-lock-banner.is-compact-pill .edit-lock-avatar-stack .user-avatar.edit-lock-stack-avatar:first-child {
+    margin-left: 0;
+}
+
 .edit-lock-banner.is-compact-pill .edit-lock-avatar-more {
-    min-width: 22px;
-    height: 22px;
+    min-width: 24px;
+    height: 24px;
     margin-left: -7px;
+}
+
+.edit-lock-banner.is-compact-pill.is-multi-collab:not([data-save-state="error"]) {
+    padding: 0.32rem 0.42rem;
+    justify-content: center;
+}
+
+.edit-lock-banner.is-compact-pill.is-multi-collab:not([data-save-state="error"]) .edit-lock-main {
+    gap: 0;
+    justify-content: center;
 }
 
 .edit-lock-banner.is-compact-pill.is-multi-collab .edit-lock-avatar-stack {
     position: relative;
+    padding-left: 0;
 }
 
-.edit-lock-banner.is-compact-pill.is-multi-collab .edit-lock-name {
-    display: inline;
-}
-
-.edit-lock-banner.is-compact-pill.is-multi-collab .edit-lock-message::after {
-    content: none;
+.edit-lock-banner.is-compact-pill.is-multi-collab .edit-lock-message {
+    display: none;
 }
 
 .edit-lock-banner.is-compact-pill.is-multi-collab.has-save-status .edit-lock-avatar-stack::after {
     content: '';
     position: absolute;
-    right: -2px;
-    bottom: -2px;
+    right: -1px;
+    bottom: -1px;
     z-index: 3;
-    width: 0.42rem;
-    height: 0.42rem;
+    width: 0.44rem;
+    height: 0.44rem;
     border-radius: 50%;
     border: 1.5px solid var(--card-bg);
     background: #62a875;
