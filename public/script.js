@@ -5987,36 +5987,46 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 
     function renderCardLockBadge(card, lock, itemKey) {
-        let badge = card.querySelector(':scope > .card-remote-lock-badge');
+        const isShotCard = card.classList.contains('shot-card');
+        const mount = isShotCard ? card.querySelector('.header-right-actions') : card;
+        if (!mount) return;
+        let badge = card.querySelector('.card-remote-lock-badge');
+        const name = lock.displayName || lock.username || '协作者';
+        const canTakeover = Boolean(currentCapabilities.canForceLock);
+        const signature = `${lock.userId || ''}|${lock.avatarUrl || ''}|${name}|${canTakeover ? '1' : '0'}`;
+        if (badge && badge.dataset.lockSignature === signature) {
+            if (badge.parentElement !== mount) mount.appendChild(badge);
+            return;
+        }
         if (!badge) {
             badge = document.createElement('div');
             badge.className = 'card-remote-lock-badge';
-            card.appendChild(badge);
         }
         badge.innerHTML = '';
-        const name = lock.displayName || lock.username || '协作者';
+        badge.dataset.lockSignature = signature;
         badge.appendChild(createAvatarElement({
             name,
             username: lock.username || '',
             avatarUrl: lock.avatarUrl || '',
             className: 'card-remote-lock-avatar'
         }));
-        const label = document.createElement('span');
-        label.className = 'card-remote-lock-label';
-        label.textContent = `${name}正在编辑`;
-        badge.appendChild(label);
-        if (currentCapabilities.canForceLock) {
-            const takeover = document.createElement('button');
-            takeover.type = 'button';
-            takeover.className = 'card-remote-lock-takeover';
-            takeover.textContent = '接管';
-            takeover.title = `强制接管 ${name} 的编辑`;
-            takeover.addEventListener('click', (event) => {
+        if (canTakeover) {
+            badge.title = `${name}正在编辑（点击接管）`;
+            badge.classList.add('is-takeoverable');
+            badge.onclick = (event) => {
                 event.stopPropagation();
                 event.preventDefault();
-                forceTakeoverCardLock(itemKey);
-            });
-            badge.appendChild(takeover);
+                if (window.confirm(`确认强制接管 ${name} 对这张卡片的编辑？`)) {
+                    forceTakeoverCardLock(itemKey);
+                }
+            };
+        } else {
+            badge.title = `${name}正在编辑`;
+            badge.classList.remove('is-takeoverable');
+            badge.onclick = null;
+        }
+        if (badge.parentElement !== mount) {
+            mount.appendChild(badge);
         }
     }
 
@@ -6061,7 +6071,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 renderCardLockBadge(card, lock, itemKey);
             } else {
                 card.classList.remove('is-remote-locked');
-                const badge = card.querySelector(':scope > .card-remote-lock-badge');
+                const badge = card.querySelector('.card-remote-lock-badge');
                 if (badge) badge.remove();
                 setCardControlsDisabled(card, false);
             }

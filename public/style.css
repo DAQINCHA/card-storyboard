@@ -4530,65 +4530,64 @@ body.is-sorting {
 .shot-card.is-remote-locked .scene-divider-label-text,
 .shot-card.is-remote-locked input,
 .shot-card.is-remote-locked select,
-.shot-card.is-remote-locked button:not(.card-remote-lock-takeover) {
+.shot-card.is-remote-locked button {
     cursor: not-allowed;
 }
 
-/* —— 卡片右上角占位角标 —— */
+.shot-card.is-remote-locked .header-right-actions .color-picker-wrapper,
+.shot-card.is-remote-locked .header-right-actions .delete-shot-btn {
+    display: none;
+}
+
+.scene-divider.is-remote-locked .scene-divider-delete-btn {
+    display: none;
+}
+
+/* —— 他人正在编辑：顶栏右侧圆形头像角标 —— */
 .card-remote-lock-badge {
-    position: absolute;
-    top: 4px;
-    right: 6px;
-    z-index: 6;
     display: inline-flex;
     align-items: center;
-    gap: 4px;
-    max-width: calc(100% - 12px);
-    padding: 2px 6px 2px 3px;
-    border: 1px solid rgba(111, 155, 209, 0.6);
-    border-radius: 999px;
-    background: color-mix(in srgb, #eaf1fb 88%, var(--card-bg));
-    color: #2f4f77;
-    font-size: 0.68rem;
-    font-weight: 700;
-    line-height: 1.2;
-    box-shadow: 0 2px 6px rgba(41, 40, 33, 0.14);
+    justify-content: center;
+    flex: 0 0 auto;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    box-shadow: none;
     pointer-events: auto;
 }
 
+.shot-card .header-right-actions .card-remote-lock-badge {
+    position: static;
+}
+
 .scene-divider .card-remote-lock-badge {
+    position: absolute;
     top: 50%;
     right: 8px;
     transform: translateY(-50%);
+    z-index: 6;
 }
 
 .card-remote-lock-badge .card-remote-lock-avatar.user-avatar {
-    width: 22px;
-    height: 22px;
-    font-size: 0.66rem;
+    width: 24px;
+    height: 24px;
+    font-size: 0.72rem;
     flex: 0 0 auto;
+    border: 2px solid #6f9bd1;
+    box-shadow: 0 1px 4px rgba(41, 40, 33, 0.22);
 }
 
-.card-remote-lock-label {
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-}
-
-.card-remote-lock-takeover {
-    flex: 0 0 auto;
-    border: none;
-    border-radius: 999px;
-    padding: 1px 6px;
-    font-size: 0.64rem;
-    font-weight: 700;
-    color: #fff;
-    background: #3b6fb6;
+.card-remote-lock-badge.is-takeoverable {
     cursor: pointer;
+    transition: transform 0.15s ease;
 }
 
-.card-remote-lock-takeover:hover {
-    background: #2f5c9a;
+.card-remote-lock-badge.is-takeoverable:hover {
+    transform: scale(1.08);
+}
+
+.scene-divider .card-remote-lock-badge.is-takeoverable:hover {
+    transform: translateY(-50%) scale(1.08);
 }
 
 .project-header.is-meta-remote-locked .header-input {
@@ -4734,11 +4733,8 @@ body.is-sorting {
         background: color-mix(in srgb, #6f9bd1 18%, transparent);
     }
 
-    .card-remote-lock-badge {
-        background: #2b3a4d;
-        color: #cfe0f5;
-        border-color: rgba(120, 165, 220, 0.7);
-        box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
+    .card-remote-lock-badge .card-remote-lock-avatar.user-avatar {
+        box-shadow: 0 1px 4px rgba(0, 0, 0, 0.55);
     }
 
     .edit-lock-avatar-more {
