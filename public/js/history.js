@@ -19,6 +19,8 @@ export function createProjectHistory(options = {}) {
 
     let past = [];
     let present = null;
+    let currentBaseSnapshot = null;
+    let currentBaseSignature = '';
     let future = [];
     let sealed = false;
     let transactionDepth = 0;
@@ -28,9 +30,9 @@ export function createProjectHistory(options = {}) {
         onChange?.(getState());
     }
 
-    function createEntry(snapshot, meta = {}) {
+    function createEntry(snapshot, meta = {}, beforeSnapshot) {
         const cloned = clone(snapshot);
-        return {
+        const entry = {
             snapshot: cloned,
             signature: serialize(cloned),
             label: String(meta.label || '修改').trim() || '修改',
@@ -38,6 +40,10 @@ export function createProjectHistory(options = {}) {
             mergeKey: typeof meta.mergeKey === 'string' && meta.mergeKey ? meta.mergeKey : null,
             timestamp: now()
         };
+        if (beforeSnapshot !== undefined) {
+            entry.beforeSnapshot = clone(beforeSnapshot);
+        }
+        return entry;
     }
 
     function canUndo(activeView = 'editor') {
@@ -99,12 +105,16 @@ export function createProjectHistory(options = {}) {
         present = initialSnapshot == null
             ? null
             : createEntry(initialSnapshot, { label: meta.label || '初始状态', view: 'initial', mergeKey: null });
+        currentBaseSnapshot = present ? clone(present.snapshot) : null;
+        currentBaseSignature = present ? present.signature : '';
         notify();
     }
 
     function clear() {
         past = [];
         present = null;
+        currentBaseSnapshot = null;
+        currentBaseSignature = '';
         future = [];
         sealed = true;
         transactionDepth = 0;
@@ -125,8 +135,10 @@ export function createProjectHistory(options = {}) {
             return true;
         }
 
-        const nextEntry = createEntry(snapshot, meta);
-        if (nextEntry.signature === present.signature) {
+        const baseSnapshot = currentBaseSnapshot ?? present.snapshot;
+        const baseSignature = currentBaseSnapshot ? currentBaseSignature : present.signature;
+        const nextEntry = createEntry(snapshot, meta, baseSnapshot);
+        if (nextEntry.signature === baseSignature) {
             return false;
         }
 
@@ -144,6 +156,8 @@ export function createProjectHistory(options = {}) {
             const baseEntry = past[past.length - 1];
             if (baseEntry && baseEntry.signature === nextEntry.signature) {
                 present = past.pop();
+                currentBaseSnapshot = clone(present.snapshot);
+                currentBaseSignature = present.signature;
                 future = [];
                 sealed = true;
                 notify();
@@ -151,8 +165,11 @@ export function createProjectHistory(options = {}) {
             }
             present = {
                 ...nextEntry,
-                label: nextEntry.label || present.label
+                label: nextEntry.label || present.label,
+                beforeSnapshot: present.beforeSnapshot
             };
+            currentBaseSnapshot = clone(present.snapshot);
+            currentBaseSignature = present.signature;
             future = [];
             notify();
             return true;
@@ -163,6 +180,8 @@ export function createProjectHistory(options = {}) {
             past.splice(0, past.length - maxDepth);
         }
         present = nextEntry;
+        currentBaseSnapshot = clone(present.snapshot);
+        currentBaseSignature = present.signature;
         future = [];
         sealed = Boolean(meta.immediate || !nextEntry.mergeKey);
         notify();
@@ -214,6 +233,17 @@ export function createProjectHistory(options = {}) {
         }
     }
 
+    function syncRemoteBase(nextSnapshot) {
+        if (!present || nextSnapshot == null) {
+            return false;
+        }
+        currentBaseSnapshot = clone(nextSnapshot);
+        currentBaseSignature = serialize(currentBaseSnapshot);
+        sealed = true;
+        notify();
+        return true;
+    }
+
     function peekUndo(activeView = 'editor') {
         if (!canUndo(activeView)) {
             return null;
@@ -224,7 +254,7 @@ export function createProjectHistory(options = {}) {
         }
         return {
             previousSnapshot: clone(present.snapshot),
-            snapshot: clone(previousEntry.snapshot),
+            snapshot: clone(present.beforeSnapshot ?? previousEntry.snapshot),
             label: present.label,
             view: present.view
         };
@@ -239,7 +269,7 @@ export function createProjectHistory(options = {}) {
             return null;
         }
         return {
-            previousSnapshot: clone(present.snapshot),
+            previousSnapshot: clone(nextEntry.beforeSnapshot ?? present.snapshot),
             snapshot: clone(nextEntry.snapshot),
             label: nextEntry.label,
             view: nextEntry.view
@@ -254,10 +284,12 @@ export function createProjectHistory(options = {}) {
         const previousEntry = past.pop();
         future.push(undoneEntry);
         present = previousEntry;
+        currentBaseSnapshot = clone(present.snapshot);
+        currentBaseSignature = present.signature;
         sealed = true;
         notify();
         return {
-            snapshot: clone(present.snapshot),
+            snapshot: clone(undoneEntry.beforeSnapshot ?? previousEntry.snapshot),
             previousSnapshot: clone(undoneEntry.snapshot),
             label: undoneEntry.label,
             view: undoneEntry.view
@@ -275,11 +307,13 @@ export function createProjectHistory(options = {}) {
             past.splice(0, past.length - maxDepth);
         }
         present = redoneEntry;
+        currentBaseSnapshot = clone(present.snapshot);
+        currentBaseSignature = present.signature;
         sealed = true;
         notify();
         return {
             snapshot: clone(present.snapshot),
-            previousSnapshot: clone(previousPresent.snapshot),
+            previousSnapshot: clone(redoneEntry.beforeSnapshot ?? previousPresent.snapshot),
             label: redoneEntry.label,
             view: redoneEntry.view
         };
@@ -289,6 +323,7 @@ export function createProjectHistory(options = {}) {
         reset,
         clear,
         seal,
+        syncRemoteBase,
         record,
         beginTransaction,
         endTransaction,

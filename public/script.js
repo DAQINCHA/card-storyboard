@@ -3321,6 +3321,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         const cameraMovementSelect = card.querySelector('.camera-movement-select');
         const dialogueText = card.querySelector('.text-dialogue');
         const preview = card.querySelector('.shot-image-preview');
+        const hasImage = preview?.style.display !== 'none' && Boolean(preview?.getAttribute('src'));
 
         return {
             shotUnitId: String(card.dataset.shotUnitId || '').trim() || createShotUnitId(),
@@ -3340,8 +3341,8 @@ document.addEventListener('DOMContentLoaded', async () => {
             cameraHtml: card.dataset.legacyCameraHtml || '',
             dialogueHtml: getEditableFieldHtml(dialogueText),
             imageId: card.dataset.imageId || '',
-            imageSrc: preview?.src || '',
-            hasImage: preview?.style.display !== 'none' && Boolean(preview?.src)
+            imageSrc: hasImage ? (preview?.src || '') : '',
+            hasImage
         };
     }
 
@@ -3933,6 +3934,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
         updateShotNumbers();
         applyEditorAccess();
+        projectHistory.syncRemoteBase(buildHistorySnapshot());
         scheduleSaveState();
 
         requestAnimationFrame(() => {
@@ -4022,7 +4024,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             perfMeta.outputShots = shots.length;
             return {
                 name: projectInput ? projectInput.value : '',
-                scene: sceneInput ? sceneInput.value : '',
+                scene: currentProject?.scene ?? lastSyncedSnapshot?.scene ?? '',
                 aspectRatio: aspectRatioSelect ? aspectRatioSelect.value : '16/9',
                 shots,
                 rundown: currentRundown
@@ -4146,12 +4148,38 @@ document.addEventListener('DOMContentLoaded', async () => {
             return;
         }
 
+        // 命中他人占锁的 op 单独剥离，避免一张被锁卡片阻塞其他卡片的正常保存。
+        const runnableOps = [];
+        const blockedOps = [];
+        ops.forEach((op) => {
+            const touchedKeys = extractDeltaLockKeys([op]);
+            let blocked = false;
+            touchedKeys.forEach((key) => {
+                if (remoteItemLocks.has(key)) blocked = true;
+            });
+            (blocked ? blockedOps : runnableOps).push(op);
+        });
+        if (runnableOps.length === 0) {
+            hasUnsavedChanges = true;
+            const blockedKeys = Array.from(extractDeltaLockKeys(blockedOps));
+            blockedKeys.forEach((key) => {
+                if (remoteItemLocks.has(key)) lockBlockedItemKeys.add(key);
+            });
+            const blockingLock = blockedKeys.map((key) => remoteItemLocks.get(key)).find(Boolean);
+            const holder = blockingLock?.displayName || blockingLock?.username || '协作者';
+            showClipboardToast(`${holder} 正在编辑该卡片，稍后会自动重试保存`);
+            setSaveStatusState('unsaved');
+            renderCollabStatusBanner();
+            return;
+        }
+
         const perfMeta = {
             projectId: saveProjectId,
             payloadShots: Array.isArray(snapshot.shots) ? snapshot.shots.length : 0,
-            opCount: ops.length
+            opCount: runnableOps.length
         };
-        hasUnsavedChanges = false;
+        // 被他人占锁的改动留在本地差异里，等锁释放后再自动补交。
+        hasUnsavedChanges = blockedOps.length > 0;
         if (saveStatusState !== 'error') setSaveStatusState('saving');
         const client = ensureCollabClient();
 
@@ -4162,7 +4190,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     return;
                 }
             }
-            const result = await client.sendOps(saveProjectId, ops);
+            const result = await client.sendOps(saveProjectId, runnableOps);
             if (currentProjectId !== saveProjectId) {
                 return;
             }
@@ -4184,9 +4212,6 @@ document.addEventListener('DOMContentLoaded', async () => {
                         if (projectInput && projectInput.value !== (savedProject.name || '')) {
                             projectInput.value = savedProject.name || '';
                         }
-                        if (sceneInput && sceneInput.value !== (savedProject.scene || '')) {
-                            sceneInput.value = savedProject.scene || '';
-                        }
                         const aspect = savedProject.aspectRatio || '16/9';
                         if (aspectRatioSelect && aspectRatioSelect.value !== aspect) {
                             const hasOption = Array.from(aspectRatioSelect.options).some((option) => option.value === aspect);
@@ -4205,10 +4230,16 @@ document.addEventListener('DOMContentLoaded', async () => {
                 }
                 // 以服务端归一化结果作为基线：图片 id 与 URL 才能对齐，避免重复上传
                 lastSyncedSnapshot = cloneSnapshot(savedProject);
+                scheduleSyncSceneHeaderInputByViewport();
                 updateShotNumbers();
                 applyEditorAccess();
             } else {
                 lastSyncedSnapshot = snapshot;
+                scheduleSyncSceneHeaderInputByViewport();
+            }
+            // 合并远端改动完成后同步历史基线，避免之后的撤销把队友的卡片一起撤回。
+            if (!hasUnsavedChanges && !isRestoringState) {
+                projectHistory.syncRemoteBase(buildHistorySnapshot());
             }
             syncSavedImageReferences(snapshot.shots, savedProject?.shots, saveProjectId);
             clearOfflineOpsDraft(saveProjectId);
@@ -4236,20 +4267,57 @@ document.addEventListener('DOMContentLoaded', async () => {
         return pendingSavePromise;
     }
 
+    function restoreLockedCardFromBaseline(itemKey) {
+        if (!lastSyncedSnapshot || !itemKey || !itemKey.startsWith('card:')) return;
+        const cardId = normalizeCardId(itemKey.slice(5));
+        if (!cardId) return;
+        // 只还原服务端已存在的卡片；本人刚新建、还没上过服务端的卡片保留本地草稿。
+        const serverShot = (Array.isArray(lastSyncedSnapshot.shots) ? lastSyncedSnapshot.shots : [])
+            .find((shot) => normalizeCardId(shot?.cardId) === cardId);
+        if (!serverShot) return;
+        const existing = getStoryboardContentNodes().find(
+            (el) => normalizeCardId(el.dataset.cardId) === cardId
+        );
+        isRestoringState = true;
+        try {
+            if (existing) {
+                updateStoryboardItemInPlace(existing, serverShot);
+            } else if (!isSceneDividerShot(serverShot)) {
+                addShot(false, serverShot);
+            }
+        } finally {
+            isRestoringState = false;
+        }
+        updateShotNumbers();
+    }
+
     function handleSaveFailure(error, saveProjectId, ops) {
-        // 单卡被他人占锁：刷新锁状态，提示本次对该卡的改动未覆盖，等锁释放后再续存
+        // 单卡被他人占锁：刷新锁状态，提示本次对该卡的改动未覆盖，其他卡片继续保存
         if (error instanceof ApiError && error.status === 423 && error.code === 'item_locked') {
             const lock = error.details;
-            if (lock && lock.itemKey) {
-                remoteItemLocks.set(lock.itemKey, lock);
-                lockBlockedItemKeys.add(lock.itemKey);
-            }
             hasUnsavedChanges = true;
             setSaveStatusState('error');
-            applyRemoteItemLocksToDom();
+            if (lock && lock.itemKey) {
+                remoteItemLocks.set(lock.itemKey, lock);
+                // 仅标记“等这张卡解锁后再补交”，不再用它拦截其他卡片的保存
+                lockBlockedItemKeys.add(lock.itemKey);
+                applyRemoteItemLocksToDom();
+                restoreLockedCardFromBaseline(lock.itemKey);
+            }
             const holder = lock?.displayName || lock?.username || '协作者';
             showClipboardToast(`${holder} 正在编辑该卡片，本次对该卡的改动未覆盖`);
             renderCollabStatusBanner();
+            const lockedKeys = lock && lock.itemKey ? new Set([lock.itemKey]) : new Set();
+            const remainingOps = (Array.isArray(ops) ? ops : []).filter((op) => {
+                const keys = extractDeltaLockKeys([op]);
+                for (const key of keys) {
+                    if (lockedKeys.has(key)) return false;
+                }
+                return true;
+            });
+            if (remainingOps.length > 0) {
+                scheduleSaveState();
+            }
             return;
         }
         // 版本冲突 / 编辑锁丢失（旧整本锁路径）：进入冲突只读，避免覆盖
@@ -4316,11 +4384,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             return;
         }
         hasUnsavedChanges = true;
-        // 有卡片被他人占锁时先挂起，等锁释放（SSE locks 事件）后自动续存
-        if (lockBlockedItemKeys.size > 0) {
-            renderCollabStatusBanner();
-            return;
-        }
+        // 被他人占锁的 item 已在 saveState 里单独过滤，不再阻塞其他卡片的保存
         // 离线暂存中：不反复重试，等 SSE 重连成功后再补交
         if (offlineDraftPending) {
             renderCollabStatusBanner();
@@ -6121,6 +6185,14 @@ document.addEventListener('DOMContentLoaded', async () => {
         focusReleaseTimer = setTimeout(() => {
             focusReleaseTimer = null;
             if (activeLockItemKey !== itemKey) return;
+            if (itemKey.startsWith('card:')) {
+                const cardId = normalizeCardId(itemKey.slice(5));
+                const cardEl = cardId
+                    ? getStoryboardContentNodes().find((el) => normalizeCardId(el.dataset.cardId) === cardId)
+                    : null;
+                const active = document.activeElement;
+                if (cardEl && active && cardEl.contains(active)) return;
+            }
             activeLockItemKey = '';
             releaseCardLock(itemKey);
         }, 250);
@@ -6162,7 +6234,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (!info) return;
         const next = event.relatedTarget;
         if (next instanceof Element && info.card.contains(next)) return;
-        if (next === null) return; // 点击非聚焦控件时交由 pointerdown 处理
+        // 点击非聚焦控件时 relatedTarget 为 null，也要在 250ms 后尝试释放；
+        // 定时器内会再次检查焦点是否仍在这张卡里。
         if (next instanceof Element && storyboardGrid.contains(next)) return; // 另一张卡由它的 focusin 处理
         scheduleReleaseCard(info.itemKey);
     }
@@ -6184,7 +6257,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         metaReleaseTimer = setTimeout(() => {
             metaReleaseTimer = null;
             const active = document.activeElement;
-            if (active === projectInput || active === sceneInput || active === aspectRatioSelect) return;
+            if (active === projectInput || active === aspectRatioSelect) return;
             if (collabClient) collabClient.releaseLock('meta').catch(() => {});
         }, 300);
     }
@@ -6226,7 +6299,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     function isMetaFocused() {
         const active = document.activeElement;
         if (!active) return false;
-        return active === projectInput || active === sceneInput || active === aspectRatioSelect;
+        return active === projectInput || active === aspectRatioSelect;
     }
 
     function stableStringifyLocal(value) {
@@ -6301,9 +6374,10 @@ document.addEventListener('DOMContentLoaded', async () => {
                 if (node.previousElementSibling === prev) return;
                 storyboardGrid.insertBefore(node, prev.nextElementSibling);
             } else {
-                const first = storyboardGrid.firstElementChild;
+                const first = getStoryboardContentNodes()[0];
                 if (first === node) return;
-                storyboardGrid.insertBefore(node, first);
+                if (first) storyboardGrid.insertBefore(node, first);
+                else appendStoryboardItem(node);
             }
         });
     }
@@ -6343,7 +6417,6 @@ document.addEventListener('DOMContentLoaded', async () => {
         try {
             if (!localMetaChanged && !isMetaFocused()) {
                 if (projectInput && projectInput.value !== (project.name || '')) projectInput.value = project.name || '';
-                if (sceneInput && sceneInput.value !== (project.scene || '')) sceneInput.value = project.scene || '';
                 const aspect = project.aspectRatio || '16/9';
                 if (aspectRatioSelect && aspectRatioSelect.value !== aspect) {
                     aspectRatioSelect.value = aspect;
@@ -6362,6 +6435,11 @@ document.addEventListener('DOMContentLoaded', async () => {
             isRestoringState = false;
         }
         updateShotNumbers();
+        scheduleSyncSceneHeaderInputByViewport();
+        // 合并远端改动完成后同步历史基线（syncRemoteBase 不触碰 DOM，不会打断当前输入焦点）。
+        if (localDiff.length === 0 && !pendingHistoryInputMeta) {
+            projectHistory.syncRemoteBase(buildHistorySnapshot());
+        }
         applyEditorAccess();
         renderCollabStatusBanner();
     }
@@ -6930,7 +7008,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     storyboardGrid.addEventListener('pointerdown', handleStoryboardPointerDown, true);
     storyboardGrid.addEventListener('focusin', handleStoryboardFocusIn, true);
     storyboardGrid.addEventListener('focusout', handleStoryboardFocusOut, true);
-    [projectInput, sceneInput, aspectRatioSelect].forEach((control) => {
+    [projectInput, aspectRatioSelect].forEach((control) => {
         if (!control) return;
         control.addEventListener('pointerdown', claimMetaLock);
         control.addEventListener('focus', claimMetaLock);
@@ -6941,11 +7019,19 @@ document.addEventListener('DOMContentLoaded', async () => {
         const target = event.target;
         if (!(target instanceof Element)) return;
         if (target.closest('.card-remote-lock-badge')) return;
-        const inCard = Boolean(target.closest('.shot-card, .scene-divider'));
-        const inMeta = target === projectInput || target === sceneInput || target === aspectRatioSelect
+        const inMeta = target === projectInput || target === aspectRatioSelect
             || Boolean(target.closest('#aspect-ratio-select'));
-        if (!inCard && activeLockItemKey) {
-            scheduleReleaseCard(activeLockItemKey);
+        if (getActiveHistoryView() === 'editor' && activeLockItemKey.startsWith('card:')) {
+            const inTextColorPalette = Boolean(target.closest('.text-color-floating-palette'));
+            if (!inTextColorPalette) {
+                const lockedCardId = normalizeCardId(activeLockItemKey.slice(5));
+                const lockedCard = lockedCardId
+                    ? getStoryboardContentNodes().find((el) => normalizeCardId(el.dataset.cardId) === lockedCardId)
+                    : null;
+                if (!lockedCard || !lockedCard.contains(target)) {
+                    scheduleReleaseCard(activeLockItemKey);
+                }
+            }
         }
         if (!inMeta) {
             scheduleReleaseMeta();

@@ -238,3 +238,99 @@ test('history peekUndo/peekRedo return null when unavailable and respect rundown
     assert.equal(preview.previousSnapshot.shots.length, 0);
     assert.equal(preview.label, '删除分镜');
 });
+
+test('interleaved remote sync keeps personal undo/redo deltas scoped to my own card', () => {
+    let clock = 1000;
+    const history = createProjectHistory({ maxDepth: 20, now: () => clock });
+    const base = makeSnapshot('项目A', [
+        makeCard('card1', { action: 'A' }),
+        makeCard('card2', { action: 'B' })
+    ]);
+    history.reset(base);
+
+    // A 编辑卡 1：A → A1。
+    const a1 = JSON.parse(JSON.stringify(base));
+    a1.shots[0].action = 'A1';
+    clock += 100;
+    assert.equal(history.record(a1, { label: '编辑卡1', view: 'editor', immediate: true }), true);
+
+    // B 远端改了卡 2：B → B2，本地刷新 DOM 后同步历史基线。
+    const remote = JSON.parse(JSON.stringify(a1));
+    remote.shots[1].action = 'B2';
+    history.syncRemoteBase(remote);
+
+    // A 再编辑卡 1：A1 → A2。
+    const a2 = JSON.parse(JSON.stringify(remote));
+    a2.shots[0].action = 'A2';
+    clock += 100;
+    assert.equal(history.record(a2, { label: '编辑卡1', view: 'editor', immediate: true }), true);
+
+    const assertOnlyCard1 = (preview, stepLabel, expectedCard1Action) => {
+        assert.ok(preview, `${stepLabel} 应可执行`);
+        const delta = computeProjectDiffOps(preview.previousSnapshot, preview.snapshot);
+        const ids = collectCardIds(delta);
+        assert.deepEqual([...ids], ['card1'], `${stepLabel} 的 delta 只能包含 card1`);
+        assert.equal(delta.length, 1);
+        assert.equal(delta[0].type, 'upsert-item');
+        assert.equal(delta[0].item.action, expectedCard1Action);
+    };
+
+    // 连续撤销两次：A2 → A1 → A。
+    assertOnlyCard1(history.peekUndo('editor'), '第一次撤销预览', 'A1');
+    const undone1 = history.undo('editor');
+    assert.equal(undone1.snapshot.shots[0].action, 'A1');
+    assert.equal(undone1.snapshot.shots[1].action, 'B2');
+
+    assertOnlyCard1(history.peekUndo('editor'), '第二次撤销预览', 'A');
+    const undone2 = history.undo('editor');
+    assert.equal(undone2.snapshot.shots[0].action, 'A');
+    assert.deepEqual([...collectCardIds(computeProjectDiffOps(undone2.previousSnapshot, undone2.snapshot))], ['card1']);
+
+    // 连续重做两次：A → A1 → A2，同样只碰卡 1。
+    assertOnlyCard1(history.peekRedo('editor'), '第一次重做预览', 'A1');
+    const redone1 = history.redo('editor');
+    assert.equal(redone1.snapshot.shots[0].action, 'A1');
+
+    assertOnlyCard1(history.peekRedo('editor'), '第二次重做预览', 'A2');
+    const redone2 = history.redo('editor');
+    assert.equal(redone2.snapshot.shots[0].action, 'A2');
+    assert.equal(redone2.snapshot.shots[1].action, 'B2');
+    assert.deepEqual([...collectCardIds(computeProjectDiffOps(redone2.previousSnapshot, redone2.snapshot))], ['card1']);
+});
+
+test('remote sync seals rapid-input merge group and never merges across a remote update', () => {
+    let clock = 1000;
+    const history = createProjectHistory({ mergeWindowMs: 650, now: () => clock });
+    const base = makeSnapshot('项目A', [
+        makeCard('card1', { action: '' }),
+        makeCard('card2', { action: 'B' })
+    ]);
+    history.reset(base);
+
+    const step1 = JSON.parse(JSON.stringify(base));
+    step1.shots[0].action = 'X';
+    history.record(step1, { label: '编辑卡1', view: 'editor', mergeKey: 'card:card1:action' });
+
+    clock += 150;
+    const step2 = JSON.parse(JSON.stringify(base));
+    step2.shots[0].action = 'XY';
+    history.record(step2, { label: '编辑卡1', view: 'editor', mergeKey: 'card:card1:action' });
+    assert.equal(history.getState('editor').pastLength, 1, '同一输入窗口应合并为一步');
+
+    // 远端同步基线后必须自动 seal，下一次同 mergeKey 输入不能跨远端改动合并。
+    const remote = JSON.parse(JSON.stringify(step2));
+    remote.shots[1].action = 'B2';
+    history.syncRemoteBase(remote);
+
+    clock += 100;
+    const step3 = JSON.parse(JSON.stringify(remote));
+    step3.shots[0].action = 'XYZ';
+    history.record(step3, { label: '编辑卡1', view: 'editor', mergeKey: 'card:card1:action' });
+    assert.equal(history.getState('editor').pastLength, 2, '远端同步之后的输入应开启新的一步');
+
+    const preview = history.peekUndo('editor');
+    const ids = collectCardIds(computeProjectDiffOps(preview.previousSnapshot, preview.snapshot));
+    assert.deepEqual([...ids], ['card1']);
+    assert.equal(preview.snapshot.shots[0].action, 'XY');
+    assert.equal(preview.snapshot.shots[1].action, 'B2');
+});
