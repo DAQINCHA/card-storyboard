@@ -2087,8 +2087,8 @@ html.preload-view-editor #editor-view.hidden {
 
 .scene-divider-label {
     min-width: 128px;
-    max-width: min(56vw, 420px);
-    padding: 0.12rem 0.58rem;
+    max-width: min(72vw, 560px);
+    padding: 0.16rem 0.68rem;
     border-radius: 999px;
     border: 1px dashed #cbd5e1;
     background: #f8fafc;
@@ -2099,13 +2099,14 @@ html.preload-view-editor #editor-view.hidden {
     outline: none;
     cursor: text;
     display: inline-flex;
-    align-items: baseline;
+    align-items: center;
     justify-content: center;
-    gap: 0.28rem;
+    gap: 0.45rem;
 }
 
 .scene-divider-label-text {
     min-width: 0;
+    font-weight: 600;
     outline: none;
 }
 
@@ -2119,11 +2120,38 @@ html.preload-view-editor #editor-view.hidden {
     background: #fff;
 }
 
-.scene-divider-shot-count {
-    color: #94a3b8;
-    font-weight: 500;
+.scene-divider-meta {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.32rem;
+    padding-left: 0.45rem;
+    border-left: 1px solid color-mix(in srgb, currentColor 22%, transparent);
+    font-size: 0.72rem;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    flex-shrink: 0;
     pointer-events: none;
     user-select: none;
+}
+
+.scene-divider-shot-count {
+    color: var(--text-muted);
+    font-weight: 600;
+}
+
+.scene-divider-meta-sep {
+    opacity: 0.5;
+}
+
+.scene-divider-duration {
+    color: #4b7468;
+    font-weight: 700;
+}
+
+.scene-divider-duration[data-empty="true"] {
+    color: var(--text-muted);
+    font-weight: 500;
+    opacity: 0.72;
 }
 
 .scene-divider.is-collapsed .scene-divider-line {
@@ -5148,6 +5176,15 @@ body.is-sorting {
         color: #aaa397;
     }
 
+    .scene-divider-duration {
+        color: #8ab6a9;
+    }
+
+    .scene-divider-duration[data-empty="true"] {
+        color: #777165;
+        opacity: 0.85;
+    }
+
     .scene-divider-trigger-label,
     .scene-divider-label,
     .account-project-divider-label {
@@ -5933,7 +5970,7 @@ html.is-mobile-view .edit-lock-banner {
     }
 
     .scene-divider-label {
-        max-width: min(72vw, 420px);
+        max-width: min(84vw, 420px);
         font-size: 0.82rem;
         cursor: pointer;
     }

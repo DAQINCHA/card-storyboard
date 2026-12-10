@@ -745,7 +745,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             label.textContent = getSceneSegmentDisplayLabel(segment);
             const count = document.createElement('span');
             count.className = 'mobile-scene-sheet-count';
-            count.textContent = `${segment.cards.length} 镜`;
+            count.textContent = `${segment.cards.length}镜 · ${formatShotDurationNumber(sumSceneCardsDuration(segment.cards))}s`;
             button.append(label, count);
             button.addEventListener('click', () => {
                 if (segment.divider && segment.divider.dataset.collapsed === 'true') {
@@ -2653,6 +2653,17 @@ document.addEventListener('DOMContentLoaded', async () => {
         return Number(value.toFixed(fractionDigits)).toString();
     }
 
+    function sumSceneCardsDuration(cards) {
+        if (!Array.isArray(cards)) {
+            return 0;
+        }
+        return cards.reduce((total, card) => {
+            const input = card?.querySelector('.shot-time-input');
+            const seconds = parseShotDuration(input?.value || '');
+            return total + (seconds ?? 0);
+        }, 0);
+    }
+
     function stepShotDurationValue(value, step) {
         const normalized = sanitizeShotDurationInput(value);
         const currentSeconds = parseShotDuration(normalized) ?? 0;
@@ -2675,6 +2686,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         const formattedTotal = formatShotDurationNumber(totalSeconds);
         projectTotalDuration.textContent = `总时长 ${formattedTotal}s`;
         projectTotalDuration.setAttribute('aria-label', `全片总时长 ${formattedTotal} 秒`);
+        refreshSceneDividerShotCounts();
         syncMobileProjectBar();
     }
 
@@ -2946,8 +2958,23 @@ document.addEventListener('DOMContentLoaded', async () => {
                 return;
             }
 
-            const shotCount = getFollowingSceneCards(divider).length;
-            countNode.textContent = `(${shotCount})`;
+            const cards = getFollowingSceneCards(divider);
+            const shotCount = cards.length;
+            const totalSeconds = sumSceneCardsDuration(cards);
+            const formattedDuration = formatShotDurationNumber(totalSeconds);
+
+            countNode.textContent = `${shotCount}镜`;
+
+            const durationNode = divider.querySelector('.scene-divider-duration');
+            if (durationNode) {
+                durationNode.textContent = `${formattedDuration}s`;
+                durationNode.dataset.empty = String(totalSeconds <= 0);
+            }
+
+            const metaNode = divider.querySelector('.scene-divider-meta');
+            if (metaNode) {
+                metaNode.setAttribute('aria-label', `本场 ${shotCount} 个镜头，共 ${formattedDuration} 秒`);
+            }
         });
     }
 
@@ -3186,11 +3213,22 @@ document.addEventListener('DOMContentLoaded', async () => {
         labelText.dataset.placeholder = '点击添加场次描述';
         labelText.setAttribute('role', 'textbox');
         labelText.setAttribute('aria-label', '场次描述');
+        const meta = document.createElement('span');
+        meta.className = 'scene-divider-meta';
         const shotCount = document.createElement('span');
         shotCount.className = 'scene-divider-shot-count';
-        shotCount.textContent = '(0)';
+        shotCount.textContent = '0镜';
+        const metaSep = document.createElement('span');
+        metaSep.className = 'scene-divider-meta-sep';
+        metaSep.setAttribute('aria-hidden', 'true');
+        metaSep.textContent = '·';
+        const duration = document.createElement('span');
+        duration.className = 'scene-divider-duration';
+        duration.dataset.empty = 'true';
+        duration.textContent = '0s';
+        meta.append(shotCount, metaSep, duration);
         label.appendChild(labelText);
-        label.appendChild(shotCount);
+        label.appendChild(meta);
 
         const lineRight = document.createElement('div');
         lineRight.className = 'scene-divider-line scene-divider-drag-zone';
