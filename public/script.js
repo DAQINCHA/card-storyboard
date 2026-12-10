@@ -543,14 +543,29 @@ document.addEventListener('DOMContentLoaded', async () => {
             (actions || editLockBanner).appendChild(button);
         }
         if (actions) editLockBanner.appendChild(actions);
-        const titleParts = [];
-        if (options.stateText) {
-            if (options.editor?.name) titleParts.push(options.editor.name);
-            titleParts.push(options.stateText);
-            if (options.detailText) titleParts.push(options.detailText);
-            if (options.showReadonlyStatus) titleParts.push('（只读）');
+        let collabPopover = null;
+        if (options.editor && tone !== 'conflict') {
+            collabPopover = createCollabPopover([{
+                userId: options.showSaveStatus ? accessContext?.user?.id : null,
+                displayName: options.editor.name,
+                username: options.editor.username,
+                avatarUrl: options.editor.avatarUrl,
+                canEdit: !options.showReadonlyStatus
+            }]);
+            editLockBanner.appendChild(collabPopover);
         }
-        editLockBanner.title = titleParts.length ? titleParts.join('') : message;
+        if (collabPopover) {
+            editLockBanner.removeAttribute('title');
+        } else {
+            const titleParts = [];
+            if (options.stateText) {
+                if (options.editor?.name) titleParts.push(options.editor.name);
+                titleParts.push(options.stateText);
+                if (options.detailText) titleParts.push(options.detailText);
+                if (options.showReadonlyStatus) titleParts.push('（只读）');
+            }
+            editLockBanner.title = titleParts.length ? titleParts.join('') : message;
+        }
         if (tone === 'editing') editLockBanner.dataset.saveState = saveStatusState;
         syncEditLockCompactMode();
     }
@@ -5945,6 +5960,54 @@ document.addEventListener('DOMContentLoaded', async () => {
         return status;
     }
 
+    function createCollabPopover(members) {
+        const list = Array.isArray(members) ? members : [];
+        const popover = document.createElement('div');
+        popover.className = 'edit-lock-collab-popover';
+        popover.setAttribute('role', 'tooltip');
+
+        const title = document.createElement('div');
+        title.className = 'edit-lock-collab-popover-title';
+        title.textContent = list.length === 1
+            ? '当前编辑者'
+            : `在线协作者（${list.length}）`;
+        popover.appendChild(title);
+
+        const ul = document.createElement('ul');
+        ul.className = 'edit-lock-collab-popover-list';
+        const currentUserId = Number(accessContext?.user?.id);
+        list.forEach((member) => {
+            const li = document.createElement('li');
+            li.className = 'edit-lock-collab-popover-item';
+            const name = member.displayName || member.username || '';
+            li.appendChild(createAvatarElement({
+                name,
+                username: member.username || '',
+                avatarUrl: member.avatarUrl || '',
+                className: 'edit-lock-popover-avatar'
+            }));
+            const nameSpan = document.createElement('span');
+            nameSpan.className = 'edit-lock-popover-name';
+            nameSpan.textContent = name;
+            li.appendChild(nameSpan);
+            if (member.userId != null && Number(member.userId) === currentUserId) {
+                const selfTag = document.createElement('span');
+                selfTag.className = 'edit-lock-popover-tag';
+                selfTag.textContent = '我';
+                li.appendChild(selfTag);
+            }
+            if (member.canEdit === false) {
+                const readonlyTag = document.createElement('span');
+                readonlyTag.className = 'edit-lock-popover-tag is-readonly';
+                readonlyTag.textContent = '只读';
+                li.appendChild(readonlyTag);
+            }
+            ul.appendChild(li);
+        });
+        popover.appendChild(ul);
+        return popover;
+    }
+
     function buildMultiCollabBanner(members) {
         if (!editLockBanner) return;
         editLockBanner.innerHTML = '';
@@ -5983,10 +6046,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         main.appendChild(text);
         main.appendChild(createSaveStatusIndicator());
         editLockBanner.appendChild(main);
-        editLockBanner.title = members
-            .map((member) => member.displayName || member.username || '')
-            .filter(Boolean)
-            .join('、');
+        editLockBanner.appendChild(createCollabPopover(members));
+        editLockBanner.removeAttribute('title');
         renderSaveStatus();
         syncEditLockCompactMode();
     }

@@ -4632,6 +4632,110 @@ body.is-sorting {
     box-sizing: border-box;
 }
 
+/* —— 左下角协作者悬停浮层 —— */
+.edit-lock-collab-popover {
+    position: absolute;
+    left: 0;
+    bottom: calc(100% + 8px);
+    z-index: 130;
+    min-width: 176px;
+    max-width: min(260px, calc(100vw - 32px));
+    padding: 0.55rem 0.65rem;
+    border: 1.5px solid var(--text-main);
+    border-radius: var(--radius-md);
+    background: var(--card-bg);
+    color: var(--text-main);
+    box-shadow: 4px 4px 0 rgba(41, 40, 33, 0.22);
+    box-sizing: border-box;
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    transform: translateY(4px);
+    transition: opacity 0.16s ease, transform 0.16s ease, visibility 0.16s ease;
+}
+
+/* 隐形悬停桥接，鼠标从胶囊滑向浮层时不会闪退 */
+.edit-lock-collab-popover::after {
+    content: '';
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 100%;
+    height: 10px;
+}
+
+.edit-lock-banner.is-multi-collab:hover .edit-lock-collab-popover,
+.edit-lock-banner.is-multi-collab:focus-within .edit-lock-collab-popover,
+.edit-lock-banner.is-compact-pill.has-editor:hover .edit-lock-collab-popover,
+.edit-lock-banner.is-compact-pill.has-editor:focus-within .edit-lock-collab-popover {
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+    transform: translateY(0);
+}
+
+.edit-lock-collab-popover-title {
+    margin-bottom: 0.42rem;
+    padding-bottom: 0.32rem;
+    border-bottom: 1px solid color-mix(in srgb, var(--text-main) 20%, transparent);
+    color: var(--text-muted);
+    font-size: 0.66rem;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    white-space: nowrap;
+}
+
+.edit-lock-collab-popover-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    max-height: 220px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 0.42rem;
+}
+
+.edit-lock-collab-popover-item {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+.edit-lock-popover-avatar.user-avatar {
+    width: 24px;
+    height: 24px;
+    font-size: 0.72rem;
+    flex: 0 0 auto;
+}
+
+.edit-lock-popover-name {
+    font-size: 0.8rem;
+    font-weight: 650;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.edit-lock-popover-tag {
+    flex: 0 0 auto;
+    padding: 0.02rem 0.34rem;
+    border-radius: 999px;
+    background: var(--text-main);
+    color: var(--card-bg);
+    font-size: 0.62rem;
+    font-weight: 700;
+    line-height: 1.45;
+    white-space: nowrap;
+}
+
+.edit-lock-popover-tag.is-readonly {
+    background: color-mix(in srgb, #d3a846 28%, var(--card-bg));
+    color: #8a6516;
+}
+
 /* —— 断网 / 离线暂存态 —— */
 .edit-lock-banner[data-tone="offline"] {
     border-color: #c98a1a;
@@ -4751,6 +4855,22 @@ body.is-sorting {
     .edit-lock-avatar-more {
         background: #3a4453;
         color: #d7dee8;
+    }
+
+    .edit-lock-collab-popover {
+        border-color: #d5cfc2;
+        background: #24251f;
+        box-shadow: 4px 4px 0 #0b0c0a;
+    }
+
+    .edit-lock-popover-tag {
+        background: #d5cfc2;
+        color: #24251f;
+    }
+
+    .edit-lock-popover-tag.is-readonly {
+        background: #e6be58;
+        color: #24251f;
     }
 
     .edit-lock-banner[data-tone="offline"] {
