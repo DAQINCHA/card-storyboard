@@ -2,6 +2,10 @@ import {
     plainTextToEditableHtml,
     sanitizeEditableHtml
 } from './editable-utils.js';
+import {
+    buildPrintImageUrlMap,
+    waitForImagesDecoded
+} from './image-utils.js';
 
 const EMPTY_RUNDOWN = Object.freeze({ version: 1, days: [] });
 
@@ -259,7 +263,9 @@ export function createRundownController({
     onUndo,
     onRedo,
     onCommitInput,
-    onPreviewImages
+    onPreviewImages,
+    onBeforePrint,
+    onAfterPrint
 }) {
     const elements = {
         title: view.querySelector('#rundown-project-title'),
@@ -291,6 +297,8 @@ export function createRundownController({
     let readOnly = true;
     let activeDrag = null;
     let previousDocumentTitle = '';
+    let activePrintBlobRevoker = null;
+    let isPreparingPrint = false;
     let colorFilterOptions = [];
     let historyUiState = {
         canUndo: false,
@@ -441,10 +449,11 @@ export function createRundownController({
 
     function renderShotCells(unit) {
         if (!unit) return '<td colspan="5" class="rundown-missing-shot">关联镜头已不存在</td>';
-        const thumbnails = unit.images.slice(0, 3).map((src) => `<img src="${escapeHtml(src)}" alt="">`).join('') || '<span>无图</span>';
+        const thumbnails = unit.images.map((src) => `<img src="${escapeHtml(src)}" alt="">`).join('') || '<span>无图</span>';
         const multipleImageClass = unit.images.length > 1 ? ' has-multiple' : '';
+        const manyImageClass = unit.images.length > 3 ? ' has-many' : '';
         return `
-            <td class="rundown-shot-cell"><div class="rundown-row-thumbs${multipleImageClass}">${thumbnails}</div></td>
+            <td class="rundown-shot-cell"><div class="rundown-row-thumbs${multipleImageClass}${manyImageClass}">${thumbnails}</div></td>
             <td class="rundown-parameters-cell">${unitParametersHtml(unit)}</td>
             <td>${escapeHtml(unit.scene)}</td>
             <td class="rundown-content-cell">${unitCardColumnHtml(unit, 'action')}</td>
@@ -515,7 +524,7 @@ export function createRundownController({
         if (!unit) {
             return `<article class="rundown-mobile-missing">${mobileTimeHtml(item)}关联镜头已不存在</article>`;
         }
-        const images = unit.images.slice(0, 3);
+        const images = unit.images;
         const thumbs = images.length
             ? `<div class="rundown-mobile-thumbs${images.length > 1 ? ' has-multiple' : ''}">${images.map((src, index) => `<img class="rundown-mobile-thumb" src="${escapeHtml(src)}" alt="SHOT #${unit.number} 参考图" data-image-index="${index}" loading="lazy">`).join('')}</div>`
             : '';
@@ -753,7 +762,18 @@ export function createRundownController({
         });
     }
 
-    function buildPrintHtml() {
+    function buildPrintHtml(urlMap = null) {
+        // unit.images 里可能是相对路径，而图片映射是按 img 解析后的绝对地址建的，两种都试一下
+        const resolveSrc = (src) => {
+            if (!urlMap || typeof urlMap.get !== 'function') return src;
+            const direct = urlMap.get(src);
+            if (direct) return direct;
+            try {
+                return urlMap.get(new URL(src, window.location.href).href) || src;
+            } catch {
+                return src;
+            }
+        };
         return sortedDays().map((day, dayIndex) => `
             <section class="rundown-print-day">
                 <header><div><span>拍摄计划 · DAY ${dayIndex + 1}</span><h1>${escapeHtml(project?.name || '未命名项目')}</h1></div><div><strong>${escapeHtml(day.date)}</strong><small>${day.items.length} 项</small></div></header>
@@ -763,12 +783,20 @@ export function createRundownController({
                     const unit = shotUnitsById.get(item.shotUnitId);
                     if (!unit) return '';
                     const multipleImageClass = unit.images.length > 1 ? ' has-multiple' : '';
-                    return `<tr><td>${colorSwatches(unit.colors, 'print')}<b>SHOT #${unit.number}</b></td><td><b>${escapeHtml(item.startTime)}–${escapeHtml(item.endTime)}</b><small>${escapeHtml(durationLabel(item.startTime, item.endTime))}</small></td><td><div class="rundown-print-thumbs${multipleImageClass}">${unit.images.slice(0, 3).map((src) => `<img src="${escapeHtml(src)}" alt="">`).join('') || '<span>无图</span>'}</div></td><td>${unitParametersHtml(unit, 'print')}</td><td>${escapeHtml(unit.scene)}</td><td>${unitCardColumnHtml(unit, 'action')}</td><td>${unitCardColumnHtml(unit, 'note')}</td></tr>`;
+                    const manyImageClass = unit.images.length > 3 ? ' has-many' : '';
+                    return `<tr><td>${colorSwatches(unit.colors, 'print')}<b>SHOT #${unit.number}</b></td><td><b>${escapeHtml(item.startTime)}–${escapeHtml(item.endTime)}</b><small>${escapeHtml(durationLabel(item.startTime, item.endTime))}</small></td><td><div class="rundown-print-thumbs${multipleImageClass}${manyImageClass}">${unit.images.map((src) => `<img src="${escapeHtml(resolveSrc(src))}" alt="">`).join('') || '<span>无图</span>'}</div></td><td>${unitParametersHtml(unit, 'print')}</td><td>${escapeHtml(unit.scene)}</td><td>${unitCardColumnHtml(unit, 'action')}</td><td>${unitCardColumnHtml(unit, 'note')}</td></tr>`;
                 }).join('')}</tbody></table>
             </section>`).join('');
     }
 
-    function exportPdf() {
+    function releaseActivePrintBlobs() {
+        if (typeof activePrintBlobRevoker === 'function') {
+            try { activePrintBlobRevoker(); } catch { /* ignore */ }
+        }
+        activePrintBlobRevoker = null;
+    }
+
+    async function exportPdf() {
         const itemCount = rundown.days.reduce((sum, day) => sum + (day.items?.length || 0), 0);
         if (!itemCount) return window.alert('请先安排至少一个镜头或现场事项。');
         const validation = validationState();
@@ -777,20 +805,57 @@ export function createRundownController({
         if (validation.unscheduledCount) warnings.push(`还有 ${validation.unscheduledCount} 个镜头未安排`);
         if (validation.overlapCount) warnings.push('日程中存在时间重叠或倒序');
         if (warnings.length && !window.confirm(`${warnings.join('；')}。\n\n仍然导出当前 Rundown 吗？`)) return;
-        printRoot.innerHTML = buildPrintHtml();
-        printRoot.setAttribute('aria-hidden', 'false');
-        let pageStyle = document.getElementById('rundown-print-page-style');
-        if (!pageStyle) {
-            pageStyle = document.createElement('style');
-            pageStyle.id = 'rundown-print-page-style';
-            pageStyle.textContent = '@media print { @page { size: A4 landscape; margin: 8mm; } }';
-            document.head.appendChild(pageStyle);
+
+        if (isPreparingPrint) return;
+        isPreparingPrint = true;
+        elements.export.disabled = true;
+
+        try {
+            // 统一把当前 Rundown 和分镜里已加载的图片编码成内存 blob，避免打印时重复解码
+            const sourceImages = [
+                ...view.querySelectorAll('img'),
+                ...document.querySelectorAll('#storyboard-grid img.shot-image-preview')
+            ];
+            const { urlMap, revokeAll } = await buildPrintImageUrlMap(sourceImages);
+            releaseActivePrintBlobs();
+            activePrintBlobRevoker = revokeAll;
+
+            printRoot.innerHTML = buildPrintHtml(urlMap);
+            printRoot.setAttribute('aria-hidden', 'false');
+            let pageStyle = document.getElementById('rundown-print-page-style');
+            if (!pageStyle) {
+                pageStyle = document.createElement('style');
+                pageStyle.id = 'rundown-print-page-style';
+                pageStyle.textContent = '@media print { @page { size: A4 landscape; margin: 8mm; } }';
+                document.head.appendChild(pageStyle);
+            }
+            previousDocumentTitle = document.title;
+            const dates = sortedDays().map((day) => day.date).filter(Boolean);
+            document.title = `${project?.name || '项目'}-Rundown-${dates[0] || ''}${dates.length > 1 ? `-${dates.at(-1)}` : ''}`;
+            document.body.classList.add('printing-rundown');
+            await waitForImagesDecoded(printRoot);
+            onBeforePrint?.();
+            // 让出一帧再唤出打印，给浏览器一点时间完成排版
+            await new Promise((resolve) => {
+                requestAnimationFrame(() => setTimeout(resolve, 30));
+            });
+            window.print();
+        } catch (error) {
+            console.error('Export rundown PDF failed:', error);
+            releaseActivePrintBlobs();
+            document.body.classList.remove('printing-rundown');
+            printRoot.setAttribute('aria-hidden', 'true');
+            printRoot.innerHTML = '';
+            document.getElementById('rundown-print-page-style')?.remove();
+            if (previousDocumentTitle) document.title = previousDocumentTitle;
+            previousDocumentTitle = '';
+            elements.export.disabled = false;
+            onAfterPrint?.();
+            window.alert('导出 Rundown PDF 失败，请稍后重试。');
+        } finally {
+            isPreparingPrint = false;
+            elements.export.disabled = false;
         }
-        previousDocumentTitle = document.title;
-        const dates = sortedDays().map((day) => day.date).filter(Boolean);
-        document.title = `${project?.name || '项目'}-Rundown-${dates[0] || ''}${dates.length > 1 ? `-${dates.at(-1)}` : ''}`;
-        document.body.classList.add('printing-rundown');
-        window.print();
     }
 
     function finishPrint() {
@@ -801,6 +866,9 @@ export function createRundownController({
         document.getElementById('rundown-print-page-style')?.remove();
         if (previousDocumentTitle) document.title = previousDocumentTitle;
         previousDocumentTitle = '';
+        releaseActivePrintBlobs();
+        elements.export.disabled = false;
+        onAfterPrint?.();
     }
 
     elements.back.addEventListener('click', () => onBack?.());

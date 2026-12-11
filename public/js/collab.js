@@ -226,6 +226,7 @@ export function createCollabClient(options = {}) {
     let reconnectAttempt = 0;
     let manuallyClosed = false;
     let connectionState = 'idle';
+    let streamPaused = false;
     const heldLocks = new Set();
 
     function safe(callback, payload) {
@@ -294,7 +295,7 @@ export function createCollabClient(options = {}) {
     }
 
     function openStream() {
-        if (!projectId || manuallyClosed) return;
+        if (!projectId || manuallyClosed || streamPaused) return;
         closeSource();
         let es;
         try {
@@ -327,14 +328,14 @@ export function createCollabClient(options = {}) {
             try { safe(onProjectUpdated, JSON.parse(event.data)); } catch { /* ignore */ }
         });
         es.onerror = () => {
-            if (manuallyClosed) return;
+            if (manuallyClosed || streamPaused) return;
             closeSource();
             scheduleReconnect();
         };
     }
 
     function scheduleReconnect() {
-        if (!projectId || manuallyClosed || reconnectTimer) return;
+        if (!projectId || manuallyClosed || streamPaused || reconnectTimer) return;
         const delay = Math.min(RECONNECT_BASE_MS * Math.pow(2, reconnectAttempt), RECONNECT_MAX_MS);
         reconnectAttempt += 1;
         emitState('reconnecting', { attempt: reconnectAttempt, delay });
@@ -342,6 +343,21 @@ export function createCollabClient(options = {}) {
             reconnectTimer = null;
             openStream();
         }, delay);
+    }
+
+    // 暂停实时通道（例如导出 PDF 期间）：只关连接、停心跳与重连，
+    // 不清 projectId、不释放已持有的锁，也不发出 closed 状态。
+    function pauseStream() {
+        streamPaused = true;
+        if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+        stopHeartbeat();
+        closeSource();
+    }
+
+    function resumeStream() {
+        if (!streamPaused) return;
+        streamPaused = false;
+        openStream();
     }
 
     function releaseAllKeepalive(pid) {
@@ -366,6 +382,7 @@ export function createCollabClient(options = {}) {
             heldLocks.clear();
         }
         manuallyClosed = false;
+        streamPaused = false;
         projectId = nextProjectId;
         reconnectAttempt = 0;
         if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
@@ -374,6 +391,7 @@ export function createCollabClient(options = {}) {
 
     function disconnect() {
         manuallyClosed = true;
+        streamPaused = false;
         if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
         stopHeartbeat();
         const pid = projectId;
@@ -430,6 +448,8 @@ export function createCollabClient(options = {}) {
     return {
         connect,
         disconnect,
+        pauseStream,
+        resumeStream,
         claimLock,
         releaseLock,
         sendOps: sendOpsForClient,

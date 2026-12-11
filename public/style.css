@@ -760,6 +760,12 @@
     background: transparent;
 }
 
+.rundown-row-thumbs.has-many {
+    grid-auto-flow: row;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    aspect-ratio: auto;
+}
+
 .rundown-row-thumbs img {
     display: block;
     width: 100%;
@@ -921,6 +927,12 @@
         font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     }
 
+    .rundown-print-root,
+    .rundown-print-root * {
+        transition: none !important;
+        animation: none !important;
+    }
+
     .rundown-print-day {
         break-after: page;
         page-break-after: always;
@@ -1016,6 +1028,12 @@
         align-content: start;
         aspect-ratio: var(--rundown-shot-aspect, 16 / 9);
         background: transparent;
+    }
+
+    .rundown-print-thumbs.has-many {
+        grid-auto-flow: row;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        aspect-ratio: auto;
     }
 
     .rundown-print-thumbs img {
@@ -5580,6 +5598,7 @@ body.is-sorting {
     color: var(--text-muted);
     font-size: 0.74rem;
     font-variant-numeric: tabular-nums;
+    white-space: nowrap;
 }
 
 /* 手机端打开项目时不出编辑锁横幅（双保险，JS 层也不会申请锁） */
@@ -6565,6 +6584,21 @@ html.is-mobile-view .edit-lock-banner {
         padding: 0;
     }
 
+    /* 打印态关闭所有过渡与动画，避免 Safari 逐元素合成拖慢或假死 */
+    .print-pages,
+    .print-pages * {
+        transition: none !important;
+        animation: none !important;
+    }
+
+    /* 打印图片不再用 translate 居中，直接铺满容器，去掉多余的合成层 */
+    .print-pages .shot-image-preview {
+        inset: 0;
+        top: 0;
+        left: 0;
+        transform: none;
+    }
+
     /* Hide UI Elements */
     .project-header .header-actions,
     .project-header .access-badge,
@@ -6575,7 +6609,12 @@ html.is-mobile-view .edit-lock-banner {
     .image-placeholder,
     .image-hover-actions,
     .color-picker-wrapper,
-    .dropdown-menu {
+    .dropdown-menu,
+    .shot-lightbox,
+    .mobile-scene-sheet-backdrop,
+    .text-color-palette,
+    .text-color-floating-palette,
+    .clipboard-toast {
         display: none !important;
     }
 
@@ -6627,6 +6666,20 @@ html.is-mobile-view .edit-lock-banner {
         padding: 0;
     }
 
+    /* 打印页头用普通 div 展示值，字体/字号/排版与原输入框保持一致 */
+    .print-header-value {
+        font-family: var(--project-scene-font);
+        font-size: 1rem;
+        font-weight: 500;
+        line-height: normal;
+        color: var(--text-main);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        padding: 0;
+        border: none;
+    }
+
     .header-input::placeholder {
         color: transparent;
     }
@@ -6666,6 +6719,10 @@ html.is-mobile-view .edit-lock-banner {
         /* remove large radius for print */
         break-inside: avoid;
         page-break-inside: avoid;
+    }
+
+    .print-grid > .shot-card {
+        min-width: 0;
     }
 
     /* 镜头组：整组一圈外框，组内卡片不再描边。
@@ -6708,16 +6765,10 @@ html.is-mobile-view .edit-lock-banner {
         /* 上下两条线由组外框负责，这里只铺斜线 */
         border: none;
         background: transparent;
+        background-image: repeating-linear-gradient(45deg, #000 0, #000 1.5px, transparent 1.5px, transparent 4px);
         -webkit-print-color-adjust: exact;
         print-color-adjust: exact;
         pointer-events: none;
-    }
-
-    .print-shot-group-connector-svg {
-        display: block;
-        width: 100%;
-        height: 100%;
-        overflow: hidden;
     }
 
     /* 换行处那两条竖着的带子：只占预留的空列，纯斜线不描边，和外框的线直接接上 */
@@ -6725,10 +6776,6 @@ html.is-mobile-view .edit-lock-banner {
         justify-self: start;
         width: var(--print-wrap-band);
         border: none;
-    }
-
-    .print-shot-group-hatch-stripe {
-        fill: #000;
     }
 
     /* Ensure solid colors are printed */

@@ -339,7 +339,8 @@ test('uses repeated shotUnitId values as the only grouping source', async () => 
       method: 'POST', body: {}
     })).json();
     const sharedId = 'shot-unit-shared-group';
-    const oversizedId = 'shot-unit-oversized-group';
+    const fourCardId = 'shot-unit-four-card-group';
+    const nonContiguousId = 'shot-unit-non-contiguous-group';
     const crossSceneId = 'shot-unit-cross-scene-group';
     const response = await api(baseUrl, admin, `/api/projects/${created.id}`, {
       method: 'PUT',
@@ -347,15 +348,18 @@ test('uses repeated shotUnitId values as the only grouping source', async () => 
       body: {
         baseVersion: created.version,
         shots: [
+          { shotUnitId: nonContiguousId, action: '不连续编组一' },
+          { shotUnitId: 'shot-unit-gap', action: '间隔镜头' },
+          { shotUnitId: nonContiguousId, action: '不连续编组二' },
           { shotUnitId: 'shot-unit-independent', action: '独立镜头' },
           { shotUnitId: sharedId, action: '编组镜头一' },
           { shotUnitId: sharedId, action: '编组镜头二' },
           { action: '缺少 ID 的独立镜头' },
           { shotUnitId: 'invalid id', action: '非法 ID 的独立镜头' },
-          { shotUnitId: oversizedId, action: '超量编组一' },
-          { shotUnitId: oversizedId, action: '超量编组二' },
-          { shotUnitId: oversizedId, action: '超量编组三' },
-          { shotUnitId: oversizedId, action: '超量编组四' },
+          { shotUnitId: fourCardId, action: '四张编组一' },
+          { shotUnitId: fourCardId, action: '四张编组二' },
+          { shotUnitId: fourCardId, action: '四张编组三' },
+          { shotUnitId: fourCardId, action: '四张编组四' },
           { shotUnitId: crossSceneId, action: '跨场编组一' },
           { type: 'scene-divider', label: '第二场' },
           { shotUnitId: crossSceneId, action: '跨场编组二' }
@@ -366,7 +370,7 @@ test('uses repeated shotUnitId values as the only grouping source', async () => 
             id: 'day-1', date: '2026-08-18',
             items: [
               { id: 'item-1', type: 'shot', shotUnitId: sharedId, startTime: '09:00', endTime: '10:00', setupLabel: '' },
-              { id: 'item-2', type: 'shot', shotUnitId: oversizedId, startTime: '10:00', endTime: '11:00', setupLabel: '' },
+              { id: 'item-2', type: 'shot', shotUnitId: fourCardId, startTime: '10:00', endTime: '11:00', setupLabel: '' },
               { id: 'item-3', type: 'shot', shotUnitId: crossSceneId, startTime: '11:00', endTime: '12:00', setupLabel: '' }
             ]
           }]
@@ -375,25 +379,26 @@ test('uses repeated shotUnitId values as the only grouping source', async () => 
     });
     assert.equal(response.status, 200, await response.clone().text());
     const saved = await response.json();
-    assert.equal(saved.shots[1].shotUnitId, sharedId);
-    assert.equal(saved.shots[2].shotUnitId, sharedId);
-    assert.notEqual(saved.shots[0].shotUnitId, sharedId);
-    assert.ok(saved.shots[3].shotUnitId);
-    assert.ok(saved.shots[4].shotUnitId);
-    assert.notEqual(saved.shots[3].shotUnitId, saved.shots[4].shotUnitId);
-    assert.equal(saved.shots[5].shotUnitId, oversizedId);
-    assert.ok(saved.shots.slice(6, 9).every((shot) => shot.shotUnitId !== oversizedId));
-    assert.equal(new Set(saved.shots.slice(5, 9).map((shot) => shot.shotUnitId)).size, 4);
-    assert.equal(saved.shots[9].shotUnitId, crossSceneId);
-    assert.notEqual(saved.shots[11].shotUnitId, crossSceneId);
+    assert.equal(saved.shots[0].shotUnitId, nonContiguousId);
+    assert.notEqual(saved.shots[2].shotUnitId, nonContiguousId);
+    assert.equal(saved.shots[4].shotUnitId, sharedId);
+    assert.equal(saved.shots[5].shotUnitId, sharedId);
+    assert.notEqual(saved.shots[3].shotUnitId, sharedId);
+    assert.ok(saved.shots[6].shotUnitId);
+    assert.ok(saved.shots[7].shotUnitId);
+    assert.notEqual(saved.shots[6].shotUnitId, saved.shots[7].shotUnitId);
+    assert.ok(saved.shots.slice(8, 12).every((shot) => shot.shotUnitId === fourCardId));
+    assert.equal(saved.shots[12].shotUnitId, crossSceneId);
+    assert.notEqual(saved.shots[14].shotUnitId, crossSceneId);
     assert.ok(saved.shots.every((shot) => !Object.prototype.hasOwnProperty.call(shot, 'groupId')));
-    assert.deepEqual(saved.rundown.days[0].items.map((item) => item.shotUnitId), [sharedId, oversizedId, crossSceneId]);
+    assert.deepEqual(saved.rundown.days[0].items.map((item) => item.shotUnitId), [sharedId, fourCardId, crossSceneId]);
 
     const duplicated = await (await api(baseUrl, admin, '/api/projects', {
       method: 'POST', body: { name: 'Single id grouping copy', sourceProjectId: created.id }
     })).json();
-    assert.equal(duplicated.shots[1].shotUnitId, sharedId);
-    assert.equal(duplicated.shots[2].shotUnitId, sharedId);
+    assert.equal(duplicated.shots[4].shotUnitId, sharedId);
+    assert.equal(duplicated.shots[5].shotUnitId, sharedId);
+    assert.ok(duplicated.shots.slice(8, 12).every((shot) => shot.shotUnitId === fourCardId));
     assert.equal(duplicated.rundown.days[0].items[0].shotUnitId, sharedId);
     assert.ok(duplicated.shots.every((shot) => !Object.prototype.hasOwnProperty.call(shot, 'groupId')));
   });

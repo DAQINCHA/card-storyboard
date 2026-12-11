@@ -18,8 +18,10 @@ import {
     setEditableFieldContent
 } from './js/editable-utils.js';
 import {
+    buildPrintImageUrlMap,
     compressUploadImageToDataUrl,
-    copyImageSrcToClipboard
+    copyImageSrcToClipboard,
+    waitForImagesDecoded
 } from './js/image-utils.js';
 import {
     perfMeasureAsync,
@@ -246,6 +248,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     let saveConflictActive = false;
     let shotCount = 0;
     let isPrintLayoutReady = false;
+    let activePrintBlobRevoker = null;
+    let isPreparingPrint = false;
+    let collabPausedForPrint = false;
     let hoveredImageUploadContext = null;
     let isRestoringState = false;
     let saveTimer = null;
@@ -276,7 +281,6 @@ document.addEventListener('DOMContentLoaded', async () => {
     let storyboardSortable = null;
     let isMultiSelectMode = false;
     let hoveredShotUnitId = '';
-    let printShotGroupPatternSequence = 0;
     let selectedShotCards = new Set();
     let lastMultiSelectPointer = null;
     let previousDocumentTitleBeforePrint = null;
@@ -324,6 +328,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         onRedo: () => performRedo(),
         onCommitInput: () => sealHistoryInput(),
         onPreviewImages: (items, startIndex) => openShotLightbox(items, startIndex),
+        onBeforePrint: () => pauseCollabForPrint(),
+        onAfterPrint: () => resumeCollabAfterPrint(),
         onChange: (nextRundown, meta = {}) => {
             currentRundown = nextRundown;
             claimRundownLock();
@@ -2486,10 +2492,6 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (selectedCards.length < 2) {
             return;
         }
-        if (selectedCards.length > 3) {
-            window.alert('每组最多可以包含 3 张卡片。');
-            return;
-        }
         if (!areShotCardsContiguousInSameScene(selectedCards)) {
             window.alert('请选择同一场内连续的卡片进行打组。');
             return;
@@ -2897,15 +2899,12 @@ document.addEventListener('DOMContentLoaded', async () => {
             return;
         }
         const selectedCards = getSelectedShotCardsInDomOrder();
-        const isWithinGroupLimit = selectedCards.length >= 2 && selectedCards.length <= 3;
-        const canGroup = isWithinGroupLimit && areShotCardsContiguousInSameScene(selectedCards);
+        const canGroup = selectedCards.length >= 2 && areShotCardsContiguousInSameScene(selectedCards);
         multiSelectGroupBtn.disabled = !canGroup;
         multiSelectGroupBtn.classList.toggle('is-disabled', !canGroup);
         multiSelectGroupBtn.title = canGroup
             ? '让这些卡片共享同一个镜头序号'
-            : selectedCards.length > 3
-                ? '每组最多 3 张卡片'
-                : '请选择同一场内连续的卡片';
+            : '请选择同一场内连续的卡片';
         multiSelectUngroupBtn.classList.toggle(
             'hidden',
             !selectedCards.some(isShotCardGrouped)
@@ -4756,40 +4755,16 @@ document.addEventListener('DOMContentLoaded', async () => {
         return row;
     }
 
-    function createPrintConnectorSvg() {
-        const svgNamespace = 'http://www.w3.org/2000/svg';
-        const patternId = `print-shot-group-hatch-${printShotGroupPatternSequence += 1}`;
-        const svg = document.createElementNS(svgNamespace, 'svg');
-        svg.classList.add('print-shot-group-connector-svg');
-        svg.setAttribute('width', '100%');
-        svg.setAttribute('height', '100%');
-        svg.setAttribute('preserveAspectRatio', 'none');
-        svg.setAttribute('focusable', 'false');
+    function pauseCollabForPrint() {
+        if (!collabClient || collabPausedForPrint) return;
+        collabPausedForPrint = true;
+        try { collabClient.pauseStream(); } catch { /* ignore */ }
+    }
 
-        const definitions = document.createElementNS(svgNamespace, 'defs');
-        const pattern = document.createElementNS(svgNamespace, 'pattern');
-        pattern.setAttribute('id', patternId);
-        pattern.setAttribute('width', '4');
-        pattern.setAttribute('height', '4');
-        pattern.setAttribute('patternUnits', 'userSpaceOnUse');
-        pattern.setAttribute('patternTransform', 'rotate(45)');
-
-        const stripe = document.createElementNS(svgNamespace, 'rect');
-        stripe.classList.add('print-shot-group-hatch-stripe');
-        stripe.setAttribute('x', '0');
-        stripe.setAttribute('y', '0');
-        stripe.setAttribute('width', '1.5');
-        stripe.setAttribute('height', '4');
-        pattern.appendChild(stripe);
-        definitions.appendChild(pattern);
-        svg.appendChild(definitions);
-
-        const hatch = document.createElementNS(svgNamespace, 'rect');
-        hatch.setAttribute('width', '100%');
-        hatch.setAttribute('height', '100%');
-        hatch.setAttribute('fill', `url(#${patternId})`);
-        svg.appendChild(hatch);
-        return svg;
+    function resumeCollabAfterPrint() {
+        if (!collabClient || !collabPausedForPrint) return;
+        collabPausedForPrint = false;
+        try { collabClient.resumeStream(); } catch { /* ignore */ }
     }
 
     function appendPrintShotGroupConnectors(grid, entries, columnCount = 5) {
@@ -4811,7 +4786,6 @@ document.addEventListener('DOMContentLoaded', async () => {
             // 预留了最左边一列，所以卡片从第 2 列开始，连接列依次后移一格
             connector.style.gridColumn = String((previous.slotIndex % columnCount) * 2 + 3);
             connector.style.gridRow = String(Math.floor(previous.slotIndex / columnCount) + 1);
-            connector.appendChild(createPrintConnectorSvg());
             grid.appendChild(connector);
         }
     }
@@ -4866,7 +4840,6 @@ document.addEventListener('DOMContentLoaded', async () => {
         band.setAttribute('aria-hidden', 'true');
         band.style.gridColumn = String(gridColumn);
         band.style.gridRow = String(gridRow);
-        band.appendChild(createPrintConnectorSvg());
         grid.appendChild(band);
     }
 
@@ -4953,7 +4926,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     function createPrintCard(card, printIndex, options = {}) {
         // 组内共用信息（SHOT#、时长、VFX）只印在组的第一张卡上，其余卡片留空标题条
-        const { isUnitFirst = true } = options;
+        const { isUnitFirst = true, imageUrlMap = null } = options;
         const cardClone = document.createElement('article');
         cardClone.className = 'shot-card';
         const shotUnitId = getShotCardUnitId(card);
@@ -5032,7 +5005,14 @@ document.addEventListener('DOMContentLoaded', async () => {
             const preview = document.createElement('img');
             preview.className = 'shot-image-preview';
             preview.alt = sourcePreview.alt || 'Shot Preview';
-            preview.src = sourcePreview.src;
+            // 优先复用导出前统一编码好的 blob:/data: URL，避免打印时重新解码原图
+            const sourceSrc = sourcePreview.currentSrc || sourcePreview.src || '';
+            const mappedSrc = imageUrlMap && typeof imageUrlMap.get === 'function'
+                ? imageUrlMap.get(sourceSrc)
+                : '';
+            preview.src = mappedSrc || sourcePreview.src;
+            preview.decoding = 'sync';
+            preview.loading = 'eager';
             preview.style.display = 'block';
             imageContainer.appendChild(preview);
         }
@@ -5083,54 +5063,64 @@ document.addEventListener('DOMContentLoaded', async () => {
         return cardClone;
     }
 
-    function createPrintPage(entries, startIndex, headerSource, sceneLabel = '', continuation = null) {
+    // 打印页头：只构造展示需要的轻量结构，不克隆原 header 里的按钮、SVG 和重复 id
+    function createPrintHeader(sceneLabel = '') {
+        const header = document.createElement('header');
+        header.className = 'project-header print-project-header';
+
+        const duration = document.createElement('div');
+        duration.className = 'project-total-duration';
+        duration.textContent = projectTotalDuration ? projectTotalDuration.textContent : '';
+        header.appendChild(duration);
+
+        const projectGroup = document.createElement('div');
+        projectGroup.className = 'header-group flex-1';
+        const projectLabel = document.createElement('span');
+        projectLabel.className = 'header-label';
+        projectLabel.textContent = 'PROJECT 项目';
+        const projectValue = document.createElement('div');
+        projectValue.className = 'header-input print-header-value';
+        projectValue.textContent = projectInput ? projectInput.value : '';
+        projectGroup.appendChild(projectLabel);
+        projectGroup.appendChild(projectValue);
+        header.appendChild(projectGroup);
+
+        const sceneGroup = document.createElement('div');
+        sceneGroup.className = 'header-group flex-1';
+        const sceneHeading = document.createElement('span');
+        sceneHeading.className = 'header-label';
+        sceneHeading.textContent = 'SCENE 场景';
+        const sceneValue = document.createElement('div');
+        sceneValue.className = 'header-input print-header-value';
+        sceneValue.textContent = sceneLabel || (sceneInput ? sceneInput.value : '');
+        sceneGroup.appendChild(sceneHeading);
+        sceneGroup.appendChild(sceneValue);
+        header.appendChild(sceneGroup);
+
+        return header;
+    }
+
+    function createPrintPage(entries, startIndex, sceneLabel = '', continuation = null, options = {}) {
+        const { imageUrlMap = null, firstCardByUnitId = null } = options;
         const page = document.createElement('section');
         page.className = 'print-page';
         const pageContent = document.createElement('div');
         pageContent.className = 'print-page-content';
 
-        const headerClone = headerSource.cloneNode(true);
-        headerClone.style.width = '';
-        headerClone.style.maxWidth = '';
-        headerClone.style.marginLeft = '';
-        headerClone.style.marginRight = '';
-        const sourceHeaderFields = headerSource.querySelectorAll('input, select');
-        const cloneHeaderFields = headerClone.querySelectorAll('input, select');
-        cloneHeaderFields.forEach((field, i) => {
-            if (sourceHeaderFields[i]) {
-                field.value = sourceHeaderFields[i].value;
-            }
-            if (field.matches('input')) {
-                field.removeAttribute('placeholder');
-            }
-        });
-        if (sceneLabel) {
-            const cloneHeaderTextInputs = headerClone.querySelectorAll('.header-group.flex-1 .header-input');
-            const cloneSceneInput = cloneHeaderTextInputs[1] || null;
-            if (cloneSceneInput) {
-                cloneSceneInput.value = sceneLabel;
-            }
-        }
-        pageContent.appendChild(headerClone);
+        pageContent.appendChild(createPrintHeader(sceneLabel));
 
         const grid = document.createElement('div');
         grid.className = 'storyboard-grid print-grid';
 
         const printColumnCount = 5;
-        // 组内共用信息只印在组的第一张卡上：先按文档顺序找出每个镜头组的第一张卡
-        const firstCardByUnitId = new Map();
-        storyboardGrid.querySelectorAll('.shot-card').forEach((card) => {
-            const unitId = getShotCardUnitId(card);
-            if (unitId && !firstCardByUnitId.has(unitId)) {
-                firstCardByUnitId.set(unitId, card);
-            }
-        });
+        // 组内共用信息只印在组的第一张卡上：firstCardByUnitId 由 buildPrintLayout 统一算好传入
+        const unitFirstMap = firstCardByUnitId instanceof Map ? firstCardByUnitId : new Map();
 
         const printCards = [];
         entries.forEach(({ card, slotIndex }, cardOffset) => {
             const unitId = getShotCardUnitId(card);
-            const isUnitFirst = !isShotCardGrouped(card) || firstCardByUnitId.get(unitId) === card;
-            const printCard = createPrintCard(card, startIndex + cardOffset + 1, { isUnitFirst });
+            const isUnitFirst = !isShotCardGrouped(card) || unitFirstMap.get(unitId) === card;
+            const printCard = createPrintCard(card, startIndex + cardOffset + 1, { isUnitFirst, imageUrlMap });
             printCard.style.gridColumn = String((slotIndex % printColumnCount) * 2 + 2);
             printCard.style.gridRow = String(Math.floor(slotIndex / printColumnCount) + 1);
             grid.appendChild(printCard);
@@ -5146,7 +5136,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         return page;
     }
 
-    function buildPrintLayout() {
+    function buildPrintLayout(imageUrlMap = null) {
         printPages.innerHTML = '';
         let printAspect = '';
         if (aspectRatioSelect && aspectRatioSelect.value) {
@@ -5162,6 +5152,16 @@ document.addEventListener('DOMContentLoaded', async () => {
             return;
         }
 
+        // 组内共用信息只印在组的第一张卡上：整轮排版只按文档顺序找一次组首卡
+        const firstCardByUnitId = new Map();
+        storyboardGrid.querySelectorAll('.shot-card').forEach((card) => {
+            const unitId = getShotCardUnitId(card);
+            if (unitId && !firstCardByUnitId.has(unitId)) {
+                firstCardByUnitId.set(unitId, card);
+            }
+        });
+        const pageOptions = { imageUrlMap, firstCardByUnitId };
+
         const sceneSegments = getSceneSegments();
         const groupsToPrint = sceneSegments
             .map((segment) => ({
@@ -5172,7 +5172,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
         if (groupsToPrint.length === 0) {
             const fallbackLabel = getSceneSegmentDisplayLabel(sceneSegments[0]);
-            pagesFragment.appendChild(createPrintPage([], 0, headerSource, fallbackLabel));
+            pagesFragment.appendChild(createPrintPage([], 0, fallbackLabel, null, pageOptions));
             printPages.appendChild(pagesFragment);
             isPrintLayoutReady = true;
             return;
@@ -5200,7 +5200,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     )
                 };
                 pagesFragment.appendChild(
-                    createPrintPage(pageEntries, printedCardCount, headerSource, group.sceneLabel, continuation)
+                    createPrintPage(pageEntries, printedCardCount, group.sceneLabel, continuation, pageOptions)
                 );
                 printedCardCount += pageEntries.length;
             });
@@ -5214,6 +5214,10 @@ document.addEventListener('DOMContentLoaded', async () => {
         printPages.innerHTML = '';
         delete printPages.dataset.printAspect;
         isPrintLayoutReady = false;
+        if (typeof activePrintBlobRevoker === 'function') {
+            try { activePrintBlobRevoker(); } catch { /* ignore */ }
+        }
+        activePrintBlobRevoker = null;
     }
 
     function formatUpdatedTime(value) {
@@ -5891,6 +5895,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         collabConnectionState = 'idle';
         lastSyncedSnapshot = null;
         offlineDraftPending = false;
+        collabPausedForPrint = false;
         lockBlockedItemKeys.clear();
     }
 
@@ -6070,7 +6075,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         main.className = 'edit-lock-main';
         const stack = document.createElement('div');
         stack.className = 'edit-lock-avatar-stack';
-        const visible = members.slice(0, 3);
+        const visible = orderedMembers.slice(0, 3);
         visible.forEach((member) => {
             stack.appendChild(createAvatarElement({
                 name: member.displayName || member.username || '',
@@ -6079,10 +6084,10 @@ document.addEventListener('DOMContentLoaded', async () => {
                 className: 'edit-lock-stack-avatar'
             }));
         });
-        if (members.length > visible.length) {
+        if (orderedMembers.length > visible.length) {
             const more = document.createElement('span');
             more.className = 'edit-lock-avatar-more';
-            more.textContent = `+${members.length - visible.length}`;
+            more.textContent = `+${orderedMembers.length - visible.length}`;
             stack.appendChild(more);
         }
         main.appendChild(stack);
@@ -6091,12 +6096,12 @@ document.addEventListener('DOMContentLoaded', async () => {
         text.className = 'edit-lock-message';
         const count = document.createElement('span');
         count.className = 'edit-lock-name';
-        count.textContent = `${members.length} 人协同中`;
+        count.textContent = `${orderedMembers.length} 人协同中`;
         text.appendChild(count);
         main.appendChild(text);
         main.appendChild(createSaveStatusIndicator());
         editLockBanner.appendChild(main);
-        editLockBanner.appendChild(createCollabPopover(members));
+        editLockBanner.appendChild(createCollabPopover(orderedMembers));
         editLockBanner.removeAttribute('title');
         renderSaveStatus();
         syncEditLockCompactMode();
@@ -7375,11 +7380,41 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (currentProject && currentCapabilities.canManageMembers) openSharingDialog(currentProject);
     });
 
-    exportPdfBtn.addEventListener('click', () => {
-        clearSelectedShotCards();
-        buildPrintLayout();
-        applyExportPdfDocumentTitle();
-        window.print();
+    exportPdfBtn.addEventListener('click', async () => {
+        if (isPreparingPrint) return;
+        isPreparingPrint = true;
+        const previousDisabled = exportPdfBtn.disabled;
+        exportPdfBtn.disabled = true;
+        exportPdfBtn.setAttribute('aria-busy', 'true');
+        try {
+            clearSelectedShotCards();
+            // 先把已加载的截图统一编码成内存 blob，打印页直接复用，减少排版解码开销
+            const sourceImages = storyboardGrid.querySelectorAll('.shot-image-preview');
+            const { urlMap, revokeAll } = await buildPrintImageUrlMap(sourceImages);
+            if (typeof activePrintBlobRevoker === 'function') {
+                try { activePrintBlobRevoker(); } catch { /* ignore */ }
+            }
+            activePrintBlobRevoker = revokeAll;
+            buildPrintLayout(urlMap);
+            await waitForImagesDecoded(printPages);
+            applyExportPdfDocumentTitle();
+            pauseCollabForPrint();
+            // 让出一帧再唤出打印，给浏览器一点时间完成排版
+            await new Promise((resolve) => {
+                requestAnimationFrame(() => setTimeout(resolve, 30));
+            });
+            window.print();
+        } catch (error) {
+            console.error('Export PDF failed:', error);
+            clearPrintLayout();
+            restoreDocumentTitleAfterPrint();
+            resumeCollabAfterPrint();
+            window.alert('导出 PDF 失败，请稍后重试。');
+        } finally {
+            exportPdfBtn.disabled = previousDisabled;
+            exportPdfBtn.removeAttribute('aria-busy');
+            isPreparingPrint = false;
+        }
     });
 
     openRundownBtn?.addEventListener('click', () => {
@@ -7422,14 +7457,18 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     window.addEventListener('beforeprint', () => {
         hideMultiSelectPanel();
+        // Rundown 导出有自己的打印 DOM，这里不要再构建主分镜打印布局（会触发 no-store 图片重拉）
+        if (document.body.classList.contains('printing-rundown')) return;
         if (!isPrintLayoutReady) {
             buildPrintLayout();
+            pauseCollabForPrint();
         }
     });
 
     window.addEventListener('afterprint', () => {
         clearPrintLayout();
         restoreDocumentTitleAfterPrint();
+        resumeCollabAfterPrint();
     });
 
     window.addEventListener('resize', () => {
