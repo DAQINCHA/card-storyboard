@@ -1,8 +1,13 @@
+const HTML_ESCAPE_MAP = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+const BLOCKED_TAGS = new Set(['script', 'style', 'iframe', 'object', 'embed', 'svg', 'math', 'form', 'input', 'button']);
+const ALLOWED_TAGS = new Set(['br', 'span', 'div']);
+
+let sanitizeDoc = null;
+let sanitizeTemplate = null;
+let sanitizeOutput = null;
+
 export function escapeHtml(value = '') {
-    return value
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;');
+    return String(value ?? '').replace(/[&<>"']/g, (ch) => HTML_ESCAPE_MAP[ch]);
 }
 
 export function plainTextToEditableHtml(value = '') {
@@ -10,34 +15,36 @@ export function plainTextToEditableHtml(value = '') {
 }
 
 function sanitizeEditableNode(node, targetDocument) {
-    if (node.nodeType === Node.TEXT_NODE) {
-        return targetDocument.createTextNode(node.textContent || '');
-    }
-    if (node.nodeType !== Node.ELEMENT_NODE) {
-        return targetDocument.createDocumentFragment();
-    }
+    if (node.nodeType === Node.TEXT_NODE) return targetDocument.createTextNode(node.textContent || '');
+    if (node.nodeType !== Node.ELEMENT_NODE) return targetDocument.createDocumentFragment();
     const tag = node.tagName.toLowerCase();
-    if (['script', 'style', 'iframe', 'object', 'embed', 'svg', 'math', 'form', 'input', 'button'].includes(tag)) {
-        return targetDocument.createDocumentFragment();
-    }
-    const container = ['br', 'span', 'div'].includes(tag)
-        ? targetDocument.createElement(tag)
-        : targetDocument.createDocumentFragment();
-    if (tag === 'span' && node.style?.color) {
-        container.style.color = node.style.color;
-    }
+    if (BLOCKED_TAGS.has(tag)) return targetDocument.createDocumentFragment();
+
+    const container = ALLOWED_TAGS.has(tag) ? targetDocument.createElement(tag) : targetDocument.createDocumentFragment();
+    if (tag === 'span' && node.style?.color) container.style.color = node.style.color;
     if (tag !== 'br') {
-        Array.from(node.childNodes).forEach((child) => container.appendChild(sanitizeEditableNode(child, targetDocument)));
+        for (const child of node.childNodes) {
+            container.appendChild(sanitizeEditableNode(child, targetDocument));
+        }
     }
     return container;
 }
 
 export function sanitizeEditableHtml(value = '') {
-    const template = document.createElement('template');
-    template.innerHTML = typeof value === 'string' ? value : '';
-    const output = document.createElement('div');
-    Array.from(template.content.childNodes).forEach((node) => output.appendChild(sanitizeEditableNode(node, document)));
-    return output.innerHTML;
+    if (!sanitizeTemplate || sanitizeDoc !== document) {
+        sanitizeDoc = document;
+        sanitizeTemplate = document.createElement('template');
+        sanitizeOutput = document.createElement('div');
+    }
+    sanitizeTemplate.innerHTML = typeof value === 'string' ? value : '';
+    sanitizeOutput.textContent = '';
+    for (const node of sanitizeTemplate.content.childNodes) {
+        sanitizeOutput.appendChild(sanitizeEditableNode(node, document));
+    }
+    const html = sanitizeOutput.innerHTML;
+    sanitizeTemplate.innerHTML = '';
+    sanitizeOutput.textContent = '';
+    return html;
 }
 
 export function getEditablePlainText(field) {
@@ -45,26 +52,15 @@ export function getEditablePlainText(field) {
 }
 
 export function getEditableFieldHtml(field) {
-    if (!field) {
-        return '';
-    }
-    return sanitizeEditableHtml(field.innerHTML || '');
+    return field ? sanitizeEditableHtml(field.innerHTML || '') : '';
 }
 
 export function cleanupEditableFieldMarkup(field) {
-    if (!field) {
-        return;
-    }
-    if (!getEditablePlainText(field).trim()) {
-        field.innerHTML = '';
-    }
+    if (field && !getEditablePlainText(field).trim()) field.innerHTML = '';
 }
 
 export function setEditableFieldContent(field, htmlValue = '', plainValue = '') {
-    if (!field) {
-        return;
-    }
-
+    if (!field) return;
     if (typeof htmlValue === 'string' && htmlValue.trim()) {
         field.innerHTML = sanitizeEditableHtml(htmlValue);
     } else if (typeof plainValue === 'string' && plainValue) {
@@ -75,33 +71,17 @@ export function setEditableFieldContent(field, htmlValue = '', plainValue = '') 
     cleanupEditableFieldMarkup(field);
 }
 
-function normalizeClipboardPlainText(value = '') {
-    return value.replace(/\r\n?/g, '\n');
-}
-
 export function insertPlainTextIntoEditableField(field, text = '') {
-    if (!field) {
-        return;
-    }
-    const normalizedText = normalizeClipboardPlainText(text);
-    if (normalizedText.length === 0) {
-        return;
-    }
+    if (!field) return;
+    const normalizedText = String(text ?? '').replace(/\r\n?/g, '\n');
+    if (normalizedText.length === 0) return;
 
     field.focus();
-    const selection = window.getSelection && window.getSelection();
-    if (!selection) {
-        return;
-    }
+    const selection = window.getSelection?.();
+    if (!selection) return;
 
-    let range = null;
-    if (selection.rangeCount > 0) {
-        const activeRange = selection.getRangeAt(0);
-        if (field.contains(activeRange.commonAncestorContainer)) {
-            range = activeRange;
-        }
-    }
-
+    let range = selection.rangeCount > 0 ? selection.getRangeAt(0) : null;
+    if (range && !field.contains(range.commonAncestorContainer)) range = null;
     if (!range) {
         range = document.createRange();
         range.selectNodeContents(field);
@@ -112,49 +92,25 @@ export function insertPlainTextIntoEditableField(field, text = '') {
 
     if (typeof document.execCommand === 'function') {
         try {
-            const inserted = document.execCommand('insertText', false, normalizedText);
-            if (inserted) {
-                return;
-            }
-        } catch {
-        }
+            if (document.execCommand('insertText', false, normalizedText)) return;
+        } catch { /* fallback to manual range insertion */ }
     }
 
     range.deleteContents();
     const fragment = document.createDocumentFragment();
-    const lines = normalizedText.split('\n');
-    let lastInsertedNode = null;
-
-    lines.forEach((line, index) => {
-        if (index > 0) {
-            const br = document.createElement('br');
-            fragment.appendChild(br);
-            lastInsertedNode = br;
-        }
-        if (line) {
-            const textNode = document.createTextNode(line);
-            fragment.appendChild(textNode);
-            lastInsertedNode = textNode;
-        }
+    let lastNode = null;
+    normalizedText.split('\n').forEach((line, index) => {
+        if (index > 0) lastNode = fragment.appendChild(document.createElement('br'));
+        if (line) lastNode = fragment.appendChild(document.createTextNode(line));
     });
-
-    if (!lastInsertedNode) {
-        lastInsertedNode = document.createTextNode('');
-        fragment.appendChild(lastInsertedNode);
-    }
-
+    if (!lastNode) lastNode = fragment.appendChild(document.createTextNode(''));
     range.insertNode(fragment);
-    range.setStartAfter(lastInsertedNode);
+    range.setStartAfter(lastNode);
     range.collapse(true);
     selection.removeAllRanges();
     selection.addRange(range);
 }
 
 export function isEditableShotField(field) {
-    return Boolean(
-        field
-        && field.classList
-        && field.classList.contains('auto-resize-textarea')
-        && field.classList.contains('rich-text-input')
-    );
+    return Boolean(field?.classList?.contains('auto-resize-textarea') && field.classList.contains('rich-text-input'));
 }

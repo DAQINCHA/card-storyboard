@@ -14,210 +14,101 @@ export const TEXT_COLOR_OPTIONS = [
     { value: '#0f766e', label: '青绿' }
 ];
 
-function clamp(value, min, max) {
-    return Math.min(max, Math.max(min, value));
-}
+// Precompute sRGB -> linear luminance table for all 256 8-bit channel values.
+const SRGB_LIN = Float64Array.from({ length: 256 }, (_, i) => {
+    const c = i / 255;
+    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+});
 
-function toHexChannel(value) {
-    return value.toString(16).padStart(2, '0');
-}
+const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
+const packedToHex = (rgb) => `#${((1 << 24) | rgb).toString(16).slice(1)}`;
+const relativeLuminancePacked = (rgb) => (
+    (0.2126 * SRGB_LIN[(rgb >> 16) & 255])
+    + (0.7152 * SRGB_LIN[(rgb >> 8) & 255])
+    + (0.0722 * SRGB_LIN[rgb & 255])
+);
+const whiteContrastPacked = (rgb) => 1.05 / (relativeLuminancePacked(rgb) + 0.05);
 
-function rgbToHex(r, g, b) {
-    return `#${toHexChannel(r)}${toHexChannel(g)}${toHexChannel(b)}`;
-}
-
-function hslToHex(h, s, l) {
-    const normalizedHue = ((h % 360) + 360) % 360;
-    const normalizedSaturation = clamp(s, 0, 100) / 100;
-    const normalizedLightness = clamp(l, 0, 100) / 100;
-
-    const chroma = (1 - Math.abs((2 * normalizedLightness) - 1)) * normalizedSaturation;
-    const x = chroma * (1 - Math.abs(((normalizedHue / 60) % 2) - 1));
-    const match = normalizedLightness - (chroma / 2);
-
-    let red = 0;
-    let green = 0;
-    let blue = 0;
-
-    if (normalizedHue < 60) {
-        red = chroma;
-        green = x;
-    } else if (normalizedHue < 120) {
-        red = x;
-        green = chroma;
-    } else if (normalizedHue < 180) {
-        green = chroma;
-        blue = x;
-    } else if (normalizedHue < 240) {
-        green = x;
-        blue = chroma;
-    } else if (normalizedHue < 300) {
-        red = x;
-        blue = chroma;
-    } else {
-        red = chroma;
-        blue = x;
+function parseHexPacked(hex) {
+    if (typeof hex !== 'string') return -1;
+    let s = hex.trim();
+    if (s.charCodeAt(0) === 35) s = s.slice(1);
+    if (s.length === 3) {
+        if (!/^[0-9a-fA-F]{3}$/.test(s)) return -1;
+        const n = parseInt(s, 16);
+        return ((((n >> 8) & 15) * 17) << 16) | ((((n >> 4) & 15) * 17) << 8) | ((n & 15) * 17);
     }
-
-    return rgbToHex(
-        Math.round((red + match) * 255),
-        Math.round((green + match) * 255),
-        Math.round((blue + match) * 255)
-    );
+    return /^[0-9a-fA-F]{6}$/.test(s) ? parseInt(s, 16) : -1;
 }
 
-function rgbToHsl(r, g, b) {
-    const red = clamp(r, 0, 255) / 255;
-    const green = clamp(g, 0, 255) / 255;
-    const blue = clamp(b, 0, 255) / 255;
+function hslToRgbPacked(h, s, l) {
+    const nh = ((h % 360) + 360) % 360;
+    const ns = clamp(s, 0, 100) / 100;
+    const nl = clamp(l, 0, 100) / 100;
+    const chroma = (1 - Math.abs((2 * nl) - 1)) * ns;
+    const x = chroma * (1 - Math.abs(((nh / 60) % 2) - 1));
+    const match = nl - (chroma / 2);
+    const sector = Math.floor(nh / 60) % 6;
+    let r1 = 0, g1 = 0, b1 = 0;
+    if (sector === 0) { r1 = chroma; g1 = x; }
+    else if (sector === 1) { r1 = x; g1 = chroma; }
+    else if (sector === 2) { g1 = chroma; b1 = x; }
+    else if (sector === 3) { g1 = x; b1 = chroma; }
+    else if (sector === 4) { r1 = x; b1 = chroma; }
+    else { r1 = chroma; b1 = x; }
+    return (Math.round((r1 + match) * 255) << 16) | (Math.round((g1 + match) * 255) << 8) | Math.round((b1 + match) * 255);
+}
 
+export function ensureWhiteTextReadableHex(inputHex, minContrast = WHITE_TEXT_MIN_CONTRAST) {
+    const packed = parseHexPacked(inputHex);
+    if (packed < 0) return inputHex;
+    if (whiteContrastPacked(packed) >= minContrast) return packedToHex(packed);
+
+    const red = ((packed >> 16) & 255) / 255;
+    const green = ((packed >> 8) & 255) / 255;
+    const blue = (packed & 255) / 255;
     const max = Math.max(red, green, blue);
     const min = Math.min(red, green, blue);
     const delta = max - min;
     const lightness = (max + min) / 2;
+    const l = Math.round(lightness * 100);
+    if (l <= 8) return packedToHex(packed);
 
-    if (delta === 0) {
-        return { h: 0, s: 0, l: Math.round(lightness * 100) };
+    let h = 0, s = 0;
+    if (delta !== 0) {
+        s = Math.round((delta / (1 - Math.abs((2 * lightness) - 1))) * 100);
+        let hue = max === red ? 60 * (((green - blue) / delta) % 6) : (max === green ? 60 * (((blue - red) / delta) + 2) : 60 * (((red - green) / delta) + 4));
+        if (hue < 0) hue += 360;
+        h = Math.round(hue);
     }
 
-    const saturation = delta / (1 - Math.abs((2 * lightness) - 1));
-    let hue;
-
-    if (max === red) {
-        hue = 60 * (((green - blue) / delta) % 6);
-    } else if (max === green) {
-        hue = 60 * (((blue - red) / delta) + 2);
-    } else {
-        hue = 60 * (((red - green) / delta) + 4);
+    let lo = 8, hi = l - 1, bestRgb = -1;
+    while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        const rgb = hslToRgbPacked(h, s, mid);
+        if (whiteContrastPacked(rgb) >= minContrast) { bestRgb = rgb; lo = mid + 1; }
+        else hi = mid - 1;
     }
-
-    if (hue < 0) {
-        hue += 360;
-    }
-
-    return {
-        h: Math.round(hue),
-        s: Math.round(saturation * 100),
-        l: Math.round(lightness * 100)
-    };
-}
-
-function parseHexColor(hex) {
-    if (typeof hex !== 'string') {
-        return null;
-    }
-
-    let normalized = hex.trim();
-    if (normalized.startsWith('#')) {
-        normalized = normalized.slice(1);
-    }
-
-    if (normalized.length === 3) {
-        normalized = normalized.split('').map((char) => char + char).join('');
-    }
-
-    if (!/^[0-9a-fA-F]{6}$/.test(normalized)) {
-        return null;
-    }
-
-    return {
-        r: parseInt(normalized.slice(0, 2), 16),
-        g: parseInt(normalized.slice(2, 4), 16),
-        b: parseInt(normalized.slice(4, 6), 16)
-    };
-}
-
-function normalizeHexColor(hex) {
-    const parsed = parseHexColor(hex);
-    return parsed ? rgbToHex(parsed.r, parsed.g, parsed.b) : null;
-}
-
-function getRelativeLuminance(hex) {
-    const rgb = parseHexColor(hex);
-    if (!rgb) {
-        return null;
-    }
-
-    const toLinear = (channel) => {
-        const normalized = channel / 255;
-        if (normalized <= 0.03928) {
-            return normalized / 12.92;
-        }
-        return ((normalized + 0.055) / 1.055) ** 2.4;
-    };
-
-    const red = toLinear(rgb.r);
-    const green = toLinear(rgb.g);
-    const blue = toLinear(rgb.b);
-    return (0.2126 * red) + (0.7152 * green) + (0.0722 * blue);
-}
-
-function getContrastRatio(hexA, hexB) {
-    const luminanceA = getRelativeLuminance(hexA);
-    const luminanceB = getRelativeLuminance(hexB);
-    if (luminanceA === null || luminanceB === null) {
-        return null;
-    }
-
-    const brighter = Math.max(luminanceA, luminanceB);
-    const darker = Math.min(luminanceA, luminanceB);
-    return (brighter + 0.05) / (darker + 0.05);
-}
-
-export function ensureWhiteTextReadableHex(inputHex, minContrast = WHITE_TEXT_MIN_CONTRAST) {
-    const parsed = parseHexColor(inputHex);
-    if (!parsed) {
-        return inputHex;
-    }
-
-    const normalizedHex = rgbToHex(parsed.r, parsed.g, parsed.b);
-    const currentContrast = getContrastRatio(normalizedHex, '#ffffff');
-    if (currentContrast !== null && currentContrast >= minContrast) {
-        return normalizedHex;
-    }
-
-    const hsl = rgbToHsl(parsed.r, parsed.g, parsed.b);
-    let lightness = hsl.l;
-    let safeHex = normalizedHex;
-
-    while (lightness > 8) {
-        lightness -= 1;
-        const candidate = hslToHex(hsl.h, hsl.s, lightness);
-        safeHex = candidate;
-        const contrast = getContrastRatio(candidate, '#ffffff');
-        if (contrast !== null && contrast >= minContrast) {
-            return candidate;
-        }
-    }
-
-    return safeHex;
+    return packedToHex(bestRgb >= 0 ? bestRgb : hslToRgbPacked(h, s, 8));
 }
 
 export function normalizeSceneHeaderColor(inputHex) {
-    const normalizedHex = normalizeHexColor(inputHex);
-    if (!normalizedHex) {
-        return inputHex;
-    }
-    if (normalizedHex === LEGACY_DEFAULT_SCENE_HEADER_COLOR) {
-        return DEFAULT_SCENE_HEADER_COLOR;
-    }
-    if (normalizedHex === DEFAULT_SCENE_HEADER_COLOR) {
-        return DEFAULT_SCENE_HEADER_COLOR;
-    }
+    const packed = parseHexPacked(inputHex);
+    if (packed < 0) return inputHex;
+    const normalizedHex = packedToHex(packed);
+    if (normalizedHex === LEGACY_DEFAULT_SCENE_HEADER_COLOR || normalizedHex === DEFAULT_SCENE_HEADER_COLOR) return DEFAULT_SCENE_HEADER_COLOR;
     return ensureWhiteTextReadableHex(normalizedHex);
 }
 
 export function isLightSceneHeaderColor(inputHex) {
-    const luminance = getRelativeLuminance(inputHex);
-    return luminance !== null && luminance >= 0.7;
+    const packed = parseHexPacked(inputHex);
+    return packed >= 0 && relativeLuminancePacked(packed) >= 0.7;
 }
 
-export function buildPresetSceneColorRows() {
-    const colorRows = [
-        ['#e81f1f', '#8f740d', '#29b52c', '#1b89ad', '#a334da'],
-        ['#cf0d0d', '#b55f12', '#2d7e49', '#1848cf', '#7d18b3'],
-        ['#d65800', '#6f3b12', '#085f17', DEFAULT_SCENE_HEADER_COLOR, '#000000']
-    ];
+const PRESET_SCENE_COLOR_ROWS = [
+    ['#e81f1f', '#8f740d', '#29b52c', '#1b89ad', '#a334da'],
+    ['#cf0d0d', '#b55f12', '#2d7e49', '#1848cf', '#7d18b3'],
+    ['#d65800', '#6f3b12', '#085f17', DEFAULT_SCENE_HEADER_COLOR, '#000000']
+].map((row) => row.map((hex) => normalizeSceneHeaderColor(hex)));
 
-    return colorRows.map((row) => row.map((hex) => normalizeSceneHeaderColor(hex)));
-}
+export const buildPresetSceneColorRows = () => PRESET_SCENE_COLOR_ROWS.map((row) => row.slice());

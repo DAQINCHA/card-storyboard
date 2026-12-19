@@ -494,7 +494,7 @@ registerInvariant(
   test,
   'I-C1',
   'history.js post-undo remote base preservation',
-  { knownBrokenInBaseline: true, reason: 'history.js undo() resets currentBaseSnapshot to present.snapshot instead of preserving remote base' },
+  { knownBrokenInBaseline: false, reason: 'history.js undo() resets currentBaseSnapshot to present.snapshot instead of preserving remote base' },
   () => {
     const history = createProjectHistory({ maxDepth: 20 });
     const base = makeSnapshot('P', [
@@ -723,7 +723,7 @@ registerInvariant(
   test,
   'I-C8',
   'collab.js claimLock across project switch must not leak old lock into new project',
-  { knownBrokenInBaseline: true, reason: 'claimLock adds itemKey to heldLocks after await without verifying projectId matches' },
+  { knownBrokenInBaseline: false, reason: 'claimLock adds itemKey to heldLocks after await without verifying projectId matches' },
   async () => {
     const prevEventSource = globalThis.EventSource;
     globalThis.EventSource = class FakeEventSource {
@@ -851,7 +851,7 @@ registerInvariant(
   test,
   'I-C15a',
   'collab.js computeProjectDiffOps image comparison symmetry',
-  { knownBrokenInBaseline: true, reason: 'itemsEqual only checks right.imageSrc.startsWith("data:") asymmetrically' },
+  { knownBrokenInBaseline: false, reason: 'itemsEqual only checks right.imageSrc.startsWith("data:") asymmetrically' },
   () => {
     const imageIdArb = arb.string({ minLength: 3, maxLength: 16, chars: 'abcdefghijklmnopqrstuvwxyz0123456789' });
     forAll(imageIdArb, (imageId) => {
@@ -876,7 +876,7 @@ registerInvariant(
   test,
   'I-C15b',
   'collab.js computeProjectDiffOps beforeCardId anchor must reference a server-existing card',
-  { knownBrokenInBaseline: true, reason: 'beforeCardId picks currentShots[index + 1] which may not exist on server yet' },
+  { knownBrokenInBaseline: false, reason: 'beforeCardId picks currentShots[index + 1] which may not exist on server yet' },
   () => {
     const base = makeSnapshot('P', [makeCard('card1')]);
     const current = makeSnapshot('P', [makeCard('new1'), makeCard('new2'), makeCard('card1')]);
@@ -1289,7 +1289,7 @@ registerInvariant(
   test,
   'I-C25',
   'image-utils.js must fill white background on canvas before JPEG encoding transparent PNGs',
-  { knownBrokenInBaseline: true, reason: 'compressUploadImageToDataUrl and buildPrintImageUrlMap draw directly onto transparent canvas before image/jpeg encoding' },
+  { knownBrokenInBaseline: false, reason: 'compressUploadImageToDataUrl and buildPrintImageUrlMap draw directly onto transparent canvas before image/jpeg encoding' },
   () => {
     const src = readRepoFile('public/js/image-utils.js');
     const uploadFn = extractBraceBlock(src, 'export async function compressUploadImageToDataUrl(file)');
@@ -1304,7 +1304,7 @@ registerInvariant(
   test,
   'I-C26',
   'sortable-lite.js onDragOver must guard redundant insertBefore and avoid || across X/Y axes',
-  { knownBrokenInBaseline: true, reason: 'sortable-lite.js uses || across clientY/clientX and unconditionally calls insertBefore' },
+  { knownBrokenInBaseline: false, reason: 'sortable-lite.js uses || across clientY/clientX and unconditionally calls insertBefore' },
   () => {
     const src = readRepoFile('public/vendor/sortable-lite.js');
     const onDragOver = extractBraceBlock(src, 'onDragOver(event)');

@@ -1,6 +1,10 @@
 const UPLOAD_IMAGE_MAX_LONG_EDGE = 640;
 const UPLOAD_IMAGE_OUTPUT_MIME = 'image/jpeg';
 const UPLOAD_IMAGE_OUTPUT_QUALITY = 0.72;
+const PRINT_IMAGE_OUTPUT_MIME = 'image/jpeg';
+const PRINT_IMAGE_OUTPUT_QUALITY = 0.92;
+const PRINT_FETCH_BATCH_SIZE = 6;
+const PRINT_PASSTHROUGH_MIMES = new Set(['image/jpeg', 'image/webp']);
 
 export function convertImageSrcToPngBlob(imageSrc) {
     return new Promise((resolve, reject) => {
@@ -8,28 +12,14 @@ export function convertImageSrcToPngBlob(imageSrc) {
         image.onload = () => {
             const width = image.naturalWidth || image.width;
             const height = image.naturalHeight || image.height;
-            if (!width || !height) {
-                reject(new Error('Image dimensions unavailable'));
-                return;
-            }
-
+            if (!width || !height) return reject(new Error('Image dimensions unavailable'));
             const canvas = document.createElement('canvas');
             canvas.width = width;
             canvas.height = height;
             const ctx = canvas.getContext('2d');
-            if (!ctx) {
-                reject(new Error('Canvas context unavailable'));
-                return;
-            }
-
+            if (!ctx) return reject(new Error('Canvas context unavailable'));
             ctx.drawImage(image, 0, 0, width, height);
-            canvas.toBlob((blob) => {
-                if (blob) {
-                    resolve(blob);
-                } else {
-                    reject(new Error('PNG conversion failed'));
-                }
-            }, 'image/png');
+            canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('PNG conversion failed'))), 'image/png');
         };
         image.onerror = () => reject(new Error('Image decode failed'));
         image.src = imageSrc;
@@ -37,28 +27,21 @@ export function convertImageSrcToPngBlob(imageSrc) {
 }
 
 export async function copyImageSrcToClipboard(imageSrc) {
-    if (!imageSrc) {
+    if (!imageSrc || !window.isSecureContext || !navigator.clipboard?.write || typeof window.ClipboardItem !== 'function') {
         return false;
     }
-    if (!window.isSecureContext) {
-        return false;
-    }
-    if (!navigator.clipboard || typeof navigator.clipboard.write !== 'function' || typeof window.ClipboardItem !== 'function') {
-        return false;
-    }
-
     const pngBlobPromise = (async () => {
         const response = await fetch(imageSrc);
-        if (!response.ok) {
-            throw new Error(`Fetch image failed: ${response.status}`);
-        }
+        if (!response.ok) throw new Error(`Fetch image failed: ${response.status}`);
         const blob = await response.blob();
-        if (blob.type === 'image/png') {
-            return blob;
+        if (blob.type === 'image/png') return blob;
+        const objectUrl = URL.createObjectURL(blob);
+        try {
+            return await convertImageSrcToPngBlob(objectUrl);
+        } finally {
+            URL.revokeObjectURL(objectUrl);
         }
-        return convertImageSrcToPngBlob(imageSrc);
     })();
-
     await navigator.clipboard.write([new ClipboardItem({ 'image/png': pngBlobPromise })]);
     return true;
 }
@@ -67,175 +50,123 @@ export function computeUploadImageSize(width, height) {
     if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
         return { width: 1, height: 1 };
     }
-
-    const longestEdge = Math.max(width, height);
-    if (longestEdge <= UPLOAD_IMAGE_MAX_LONG_EDGE) {
-        return {
-            width: Math.round(width),
-            height: Math.round(height)
-        };
-    }
-
-    const scale = UPLOAD_IMAGE_MAX_LONG_EDGE / longestEdge;
-    return {
-        width: Math.max(1, Math.round(width * scale)),
-        height: Math.max(1, Math.round(height * scale))
-    };
+    const scale = Math.min(1, UPLOAD_IMAGE_MAX_LONG_EDGE / Math.max(width, height));
+    return { width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)) };
 }
 
 function loadImageElementFromFile(file) {
     return new Promise((resolve, reject) => {
         const objectUrl = URL.createObjectURL(file);
         const image = new Image();
-        image.onload = () => {
-            URL.revokeObjectURL(objectUrl);
-            resolve(image);
-        };
-        image.onerror = () => {
-            URL.revokeObjectURL(objectUrl);
-            reject(new Error('Image decode failed'));
-        };
+        image.onload = () => { URL.revokeObjectURL(objectUrl); resolve(image); };
+        image.onerror = () => { URL.revokeObjectURL(objectUrl); reject(new Error('Image decode failed')); };
         image.src = objectUrl;
     });
 }
 
 export async function compressUploadImageToDataUrl(file) {
     const image = await loadImageElementFromFile(file);
-    const targetSize = computeUploadImageSize(image.naturalWidth, image.naturalHeight);
-
+    const { width, height } = computeUploadImageSize(image.naturalWidth, image.naturalHeight);
     const canvas = document.createElement('canvas');
-    canvas.width = targetSize.width;
-    canvas.height = targetSize.height;
-
+    canvas.width = width;
+    canvas.height = height;
     const ctx = canvas.getContext('2d');
-    if (!ctx) {
-        throw new Error('Canvas context unavailable');
-    }
+    if (!ctx) throw new Error('Canvas context unavailable');
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'medium';
-    ctx.drawImage(image, 0, 0, targetSize.width, targetSize.height);
-
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(image, 0, 0, width, height);
     return canvas.toDataURL(UPLOAD_IMAGE_OUTPUT_MIME, UPLOAD_IMAGE_OUTPUT_QUALITY);
 }
 
-const PRINT_IMAGE_OUTPUT_MIME = 'image/jpeg';
-const PRINT_IMAGE_OUTPUT_QUALITY = 0.92;
-const PRINT_IMAGE_YIELD_INTERVAL = 8;
-
 function isSameOriginImageSrc(src) {
-    try {
-        return new URL(src, window.location.href).origin === window.location.origin;
-    } catch {
-        return false;
-    }
+    try { return new URL(src, window.location.href).origin === window.location.origin; } catch { return false; }
 }
 
 function encodeCanvasToPrintUrl(canvas) {
     return new Promise((resolve) => {
         canvas.toBlob((blob) => {
-            if (blob) {
-                resolve(URL.createObjectURL(blob));
-                return;
-            }
-            try {
-                resolve(canvas.toDataURL(PRINT_IMAGE_OUTPUT_MIME, PRINT_IMAGE_OUTPUT_QUALITY));
-            } catch {
-                resolve('');
-            }
+            if (blob) return resolve(URL.createObjectURL(blob));
+            try { resolve(canvas.toDataURL(PRINT_IMAGE_OUTPUT_MIME, PRINT_IMAGE_OUTPUT_QUALITY)); } catch { resolve(''); }
         }, PRINT_IMAGE_OUTPUT_MIME, PRINT_IMAGE_OUTPUT_QUALITY);
     });
 }
 
 /**
- * 导出 PDF 前，把页面上已加载完成的图片统一走一遍 canvas 编码，生成临时的
- * blob: URL，让打印页直接引用内存里的图，避免打印排版时对每张原图重新解码。
- * 返回 { urlMap, revokeAll }，用完后调用 revokeAll() 释放本次创建的 blob。
+ * 导出 PDF 前把已加载图片转为临时 blob: URL（同源 JPEG/WebP 直接复用原 blob，PNG 或回退路径铺白底编码 JPEG）。
  */
 export async function buildPrintImageUrlMap(sourceImageElements) {
     const urlMap = new Map();
     const createdUrls = [];
-    const elements = Array.from(sourceImageElements || []);
     const seen = new Set();
-    const canvas = document.createElement('canvas');
-    const ctx = canvas.getContext('2d');
-    let processed = 0;
+    const pendingSameOrigin = [];
 
-    for (const img of elements) {
-        if (!img || !img.complete || img.naturalWidth <= 0 || img.naturalHeight <= 0) continue;
+    for (const img of Array.from(sourceImageElements || [])) {
+        if (!img?.complete || img.naturalWidth <= 0 || img.naturalHeight <= 0) continue;
         const src = img.currentSrc || img.src || '';
         if (!src || seen.has(src)) continue;
         seen.add(src);
-        processed += 1;
+        if (src.startsWith('data:') || src.startsWith('blob:')) urlMap.set(src, src);
+        else if (isSameOriginImageSrc(src)) pendingSameOrigin.push({ img, src });
+    }
 
-        if (src.startsWith('data:') || src.startsWith('blob:')) {
-            // 已经是内联数据或临时 blob 的直接复用，不必再编码一次。
-            urlMap.set(src, src);
-        } else if (ctx && isSameOriginImageSrc(src)) {
-            // 跨源图片会把画布污染，打印时保持原图引用更安全。
+    let canvas = null;
+    let ctx = null;
+    for (let i = 0; i < pendingSameOrigin.length; i += PRINT_FETCH_BATCH_SIZE) {
+        const batch = pendingSameOrigin.slice(i, i + PRINT_FETCH_BATCH_SIZE);
+        const fallbacks = await Promise.all(batch.map(async (item) => {
+            if (typeof fetch !== 'function') return item;
             try {
-                canvas.width = img.naturalWidth;
-                canvas.height = img.naturalHeight;
-                ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-                const url = await encodeCanvasToPrintUrl(canvas);
-                if (url) {
-                    urlMap.set(src, url);
-                    if (url.startsWith('blob:')) createdUrls.push(url);
-                }
+                const res = await fetch(item.src, { credentials: 'same-origin' });
+                if (!res.ok) return item;
+                const blob = await res.blob();
+                if (!PRINT_PASSTHROUGH_MIMES.has(blob?.type)) return item;
+                const url = URL.createObjectURL(blob);
+                urlMap.set(item.src, url);
+                createdUrls.push(url);
+                return null;
             } catch {
-                try {
-                    const dataUrl = canvas.toDataURL(PRINT_IMAGE_OUTPUT_MIME, PRINT_IMAGE_OUTPUT_QUALITY);
-                    urlMap.set(src, dataUrl);
-                } catch {
-                    // 编码失败就跳过，保留原图引用
-                }
+                return item;
             }
-        }
+        }));
 
-        // 每处理 8 张让出一次事件循环，避免长时间占住主线程把页面卡死。
-        if (processed % PRINT_IMAGE_YIELD_INTERVAL === 0) {
-            await new Promise((resolve) => setTimeout(resolve, 0));
+        for (const item of fallbacks) {
+            if (!item) continue;
+            if (!canvas) { canvas = document.createElement('canvas'); ctx = canvas.getContext('2d'); }
+            if (!ctx) break;
+            try {
+                canvas.width = item.img.naturalWidth;
+                canvas.height = item.img.naturalHeight;
+                ctx.fillStyle = '#ffffff';
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+                ctx.drawImage(item.img, 0, 0, canvas.width, canvas.height);
+                const url = await encodeCanvasToPrintUrl(canvas);
+                if (url) { urlMap.set(item.src, url); if (url.startsWith('blob:')) createdUrls.push(url); }
+            } catch {
+                try { urlMap.set(item.src, canvas.toDataURL(PRINT_IMAGE_OUTPUT_MIME, PRINT_IMAGE_OUTPUT_QUALITY)); } catch { /* ignore */ }
+            }
         }
     }
 
     return {
         urlMap,
         revokeAll() {
-            createdUrls.forEach((url) => {
-                try { URL.revokeObjectURL(url); } catch { /* ignore */ }
-            });
+            for (const url of createdUrls) { try { URL.revokeObjectURL(url); } catch { /* ignore */ } }
             createdUrls.length = 0;
         }
     };
 }
 
-/**
- * 等待容器内所有带有效 src 的图片加载完成并完成 decode，整体用 timeoutMs 兜底，
- * 防止个别图片迟迟不触发 load/decode 时把打印流程永久挂起。
- */
 export async function waitForImagesDecoded(container, { timeoutMs = 4000 } = {}) {
     if (!container) return;
-    const images = Array.from(container.querySelectorAll('img'))
-        .filter((img) => img.getAttribute('src'));
+    const images = Array.from(container.querySelectorAll('img')).filter((img) => img.getAttribute('src'));
     if (images.length === 0) return;
-
     const waits = images.map((img) => new Promise((resolve) => {
-        const settle = () => {
-            if (typeof img.decode === 'function') {
-                img.decode().catch(() => {}).finally(resolve);
-            } else {
-                resolve();
-            }
-        };
-        if (img.complete) {
-            settle();
-            return;
-        }
+        const settle = () => (typeof img.decode === 'function' ? img.decode().catch(() => {}).finally(resolve) : resolve());
+        if (img.complete) return settle();
         img.addEventListener('load', settle, { once: true });
         img.addEventListener('error', () => resolve(), { once: true });
     }));
-
-    await Promise.race([
-        Promise.all(waits),
-        new Promise((resolve) => setTimeout(resolve, timeoutMs))
-    ]);
+    await Promise.race([Promise.all(waits), new Promise((resolve) => setTimeout(resolve, timeoutMs))]);
 }
