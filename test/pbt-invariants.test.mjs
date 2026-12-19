@@ -550,7 +550,7 @@ registerInvariant(
   test,
   'I-C3',
   'server.js dual-lock mutual exclusion between legacy PUT /lock and collab PATCH /ops',
-  { knownBrokenInBaseline: true, reason: 'PUT /api/projects/:id ignores project_item_locks held by other collaborators' },
+  { knownBrokenInBaseline: false, reason: 'PUT /api/projects/:id ignores project_item_locks held by other collaborators' },
   async () => {
     await withServer(async (baseUrl) => {
       const admin = await login(baseUrl, 'admin');
@@ -614,7 +614,7 @@ registerInvariant(
   test,
   'I-C4',
   'collab.js + server.js >200 card batch persistence',
-  { knownBrokenInBaseline: true, reason: 'server.js rejects ops.length > 200 and sendOps does not chunk batches' },
+  { knownBrokenInBaseline: false, reason: 'server.js rejects ops.length > 200 and sendOps does not chunk batches' },
   async () => {
     await withServer(async (baseUrl) => {
       const admin = await login(baseUrl, 'admin');
@@ -643,7 +643,7 @@ registerInvariant(
   test,
   'I-C5',
   'server.js reorder-items must not split/mutate a foreign-locked card shotUnitId',
-  { knownBrokenInBaseline: true, reason: 'reorder-items + normalizeSingleIdShotUnits silently mutates foreign-locked card-b.shotUnitId' },
+  { knownBrokenInBaseline: false, reason: 'reorder-items + normalizeSingleIdShotUnits silently mutates foreign-locked card-b.shotUnitId' },
   async () => {
     await withServer(async (baseUrl) => {
       const admin = await login(baseUrl, 'admin');
@@ -700,7 +700,7 @@ registerInvariant(
   test,
   'I-C6',
   'lib/schema.js normalizeSingleIdShotUnits preserves maximal contiguous sub-groups',
-  { knownBrokenInBaseline: true, reason: 'normalizeSingleIdShotUnits shatters split tail [B, C] into separate singletons' },
+  { knownBrokenInBaseline: false, reason: 'normalizeSingleIdShotUnits shatters split tail [B, C] into separate singletons' },
   () => {
     const input = [
       makeCard('card-a', { shotUnitId: 'u1' }),
@@ -761,7 +761,7 @@ registerInvariant(
   test,
   'I-C10',
   'server.js SSE locks broadcast must not broadcast caller isMine: true to other clients',
-  { knownBrokenInBaseline: true, reason: 'server.js broadcasts result.itemLocks containing caller-relative isMine: true' },
+  { knownBrokenInBaseline: false, reason: 'server.js broadcasts result.itemLocks containing caller-relative isMine: true' },
   async () => {
     await withServer(async (baseUrl) => {
       const admin = await login(baseUrl, 'admin');
@@ -819,7 +819,7 @@ registerInvariant(
   test,
   'I-C14',
   'lib/security.js LoginRateLimiter Retry-After guarantees unblocked after waiting',
-  { knownBrokenInBaseline: true, reason: 'LoginRateLimiter.check uses Math.min(accountEntry.startedAt, ipEntry.startedAt)' },
+  { knownBrokenInBaseline: false, reason: 'LoginRateLimiter.check uses Math.min(accountEntry.startedAt, ipEntry.startedAt)' },
   () => {
     const windowMs = 15 * 60 * 1000;
     const arbCase = arb.record({
@@ -978,7 +978,7 @@ registerInvariant(
   test,
   'I-C27a',
   'server.js backupDatabase rapid back-to-back calls within same second must not collide',
-  { knownBrokenInBaseline: true, reason: 'backupDatabase uses 1-second timestamp without ms or uniquifier, failing VACUUM INTO on same-second calls' },
+  { knownBrokenInBaseline: false, reason: 'backupDatabase uses 1-second timestamp without ms or uniquifier, failing VACUUM INTO on same-second calls' },
   () => {
     const serverSrc = readRepoFile('server.js');
     const fnCode = extractBraceBlock(serverSrc, 'function backupDatabase(dbPath, kind)');
@@ -1011,7 +1011,7 @@ registerInvariant(
   test,
   'I-C27b',
   'server.js updating user displayName / avatar propagates to active SSE collaborators',
-  { knownBrokenInBaseline: true, reason: 'buildCollaboratorsList reads stale subscriber.user cached at SSE connect time' },
+  { knownBrokenInBaseline: false, reason: 'buildCollaboratorsList reads stale subscriber.user cached at SSE connect time' },
   async () => {
     await withServer(async (baseUrl) => {
       const admin = await login(baseUrl, 'admin');
