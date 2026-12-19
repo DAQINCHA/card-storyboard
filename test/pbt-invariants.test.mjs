@@ -906,7 +906,7 @@ registerInvariant(
   test,
   'I-C20',
   'rundown.js unscheduled count must never be negative and scheduled <= total shots',
-  { knownBrokenInBaseline: true, reason: 'renderPool computes shotUnits.length - scheduledShotIds().size without filtering dangling IDs' },
+  { knownBrokenInBaseline: false, reason: 'renderPool computes shotUnits.length - scheduledShotIds().size without filtering dangling IDs' },
   async () => {
     await withMockRundownEnv(({ controller, elements }) => {
       controller.open({
@@ -943,7 +943,7 @@ registerInvariant(
   test,
   'I-C21',
   'rundown.js time overlap detector must catch non-adjacent nested overlaps',
-  { knownBrokenInBaseline: true, reason: 'overlapItemIds only checks against immediate previous item, missing item3 overlapping item1' },
+  { knownBrokenInBaseline: false, reason: 'overlapItemIds only checks against immediate previous item, missing item3 overlapping item1' },
   async () => {
     await withMockRundownEnv(({ controller, elements }) => {
       controller.open({
@@ -1221,7 +1221,7 @@ registerInvariant(
   test,
   'I-C22',
   'rundown.js addEvent avoids .rundown-event-title:last-of-type and duplicate date check ignores empty string',
-  { knownBrokenInBaseline: true, reason: 'rundown.js uses .rundown-event-title:last-of-type and flags empty dates as duplicate' },
+  { knownBrokenInBaseline: false, reason: 'rundown.js uses .rundown-event-title:last-of-type and flags empty dates as duplicate' },
   async () => {
     const rundownSrc = readRepoFile('public/js/rundown.js');
     assert.equal(

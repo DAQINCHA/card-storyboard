@@ -2,13 +2,11 @@ export const VIEW_STORAGE_KEY = 'storyboard:last-view';
 export const PROJECT_STORAGE_KEY = 'storyboard:last-project-id';
 const HISTORY_STATE_APP = 'storyboard-app';
 const PROJECT_PATH_PATTERN = /^\/project\/(\d+)\/?$/;
+const isProjectView = (v) => v === 'editor' || v === 'rundown';
 
 export function normalizeProjectId(projectIdLike) {
     const value = Number(projectIdLike);
-    if (!Number.isInteger(value) || value <= 0) {
-        return null;
-    }
-    return value;
+    return Number.isInteger(value) && value > 0 ? value : null;
 }
 
 function buildRouteUrl(route) {
@@ -16,81 +14,39 @@ function buildRouteUrl(route) {
     params.delete('view');
     params.delete('project');
     if (route.view === 'rundown') params.set('view', 'rundown');
-
     const query = params.toString();
     const projectId = normalizeProjectId(route.projectId);
-    const pathname = ['editor', 'rundown'].includes(route.view) && projectId
-        ? `/project/${projectId}`
-        : '/';
+    const pathname = isProjectView(route.view) && projectId ? `/project/${projectId}` : '/';
     return `${pathname}${query ? `?${query}` : ''}${window.location.hash}`;
 }
 
-function createHistoryState(route) {
-    const state = {
-        app: HISTORY_STATE_APP,
-        view: ['editor', 'rundown'].includes(route.view) ? route.view : 'home'
-    };
-    const projectId = normalizeProjectId(route.projectId);
-    if (['editor', 'rundown'].includes(state.view) && projectId) {
-        state.projectId = projectId;
-    }
-    return state;
-}
-
 export function resolveRouteFromHistoryState(state) {
-    if (!state || state.app !== HISTORY_STATE_APP) {
-        return null;
-    }
-
-    if (['editor', 'rundown'].includes(state.view)) {
-        const projectId = normalizeProjectId(state.projectId);
-        if (projectId) {
-            return { view: state.view, projectId };
-        }
-    }
-
-    return { view: 'home' };
+    if (!state || state.app !== HISTORY_STATE_APP) return null;
+    const projectId = isProjectView(state.view) ? normalizeProjectId(state.projectId) : null;
+    return projectId ? { view: state.view, projectId } : { view: 'home' };
 }
 
 export function resolveRouteFromLocation() {
-    const projectPathMatch = window.location.pathname.match(PROJECT_PATH_PATTERN);
-    if (projectPathMatch) {
-        const projectId = normalizeProjectId(projectPathMatch[1]);
-        const view = new URLSearchParams(window.location.search).get('view') === 'rundown' ? 'rundown' : 'editor';
-        return projectId ? { view, projectId } : { view: 'home' };
-    }
-
-    return { view: 'home' };
+    const match = window.location.pathname.match(PROJECT_PATH_PATTERN);
+    const projectId = match ? normalizeProjectId(match[1]) : null;
+    if (!projectId) return { view: 'home' };
+    const view = new URLSearchParams(window.location.search).get('view') === 'rundown' ? 'rundown' : 'editor';
+    return { view, projectId };
 }
 
 export function syncBrowserHistory(route, replaceHistory = false) {
-    const targetRoute = route && ['editor', 'rundown'].includes(route.view)
-        ? { view: route.view, projectId: normalizeProjectId(route.projectId) }
-        : { view: 'home' };
-
-    if (['editor', 'rundown'].includes(targetRoute.view) && !targetRoute.projectId) {
-        return;
-    }
+    const projectId = route && isProjectView(route.view) ? normalizeProjectId(route.projectId) : null;
+    if (route && isProjectView(route.view) && !projectId) return;
+    const targetRoute = projectId ? { view: route.view, projectId } : { view: 'home' };
 
     const nextUrl = buildRouteUrl(targetRoute);
     const currentUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
-    const nextState = createHistoryState(targetRoute);
+    const nextState = { app: HISTORY_STATE_APP, ...targetRoute };
     const currentState = window.history.state;
-    const currentProjectId = normalizeProjectId(currentState?.projectId);
-    const nextProjectId = normalizeProjectId(nextState.projectId);
-    const sameState = currentState
-        && currentState.app === HISTORY_STATE_APP
+    const sameState = currentState?.app === HISTORY_STATE_APP
         && currentState.view === nextState.view
-        && currentProjectId === nextProjectId;
+        && normalizeProjectId(currentState.projectId) === projectId;
 
-    if (!replaceHistory && sameState && currentUrl === nextUrl) {
-        return;
-    }
-
-    if (replaceHistory || currentUrl === nextUrl) {
-        window.history.replaceState(nextState, '', nextUrl);
-        return;
-    }
-
-    window.history.pushState(nextState, '', nextUrl);
+    if (!replaceHistory && sameState && currentUrl === nextUrl) return;
+    window.history[replaceHistory || currentUrl === nextUrl ? 'replaceState' : 'pushState'](nextState, '', nextUrl);
 }
