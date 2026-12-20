@@ -233,7 +233,7 @@ html.preload-view-editor #editor-view, html.preload-view-editor #editor-view.hid
     transition: border-color 0.2s ease, background-color 0.2s ease, box-shadow 0.2s ease;
 }
 .home-search:focus, .header-input:hover, .header-input:focus { outline: none; border-color: var(--text-main); background-color: var(--card-bg); box-shadow: 3px 3px 0 var(--accent-soft); }
-.projects-grid { width: 100%; max-width: var(--desktop-content-width); margin: 0 auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(295px, 1fr)); gap: 1.35rem; align-items: stretch; }
+.projects-grid { width: 100%; max-width: var(--desktop-content-width); margin: 0 auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 1.25rem; align-items: stretch; }
 .home-footer { width: 100%; margin-top: auto; padding: 2.5rem 1rem 0; color: var(--text-muted); font-size: 0.78rem; letter-spacing: 0.02em; text-align: center; }
 .projects-grid.is-admin-grouped { display: block; }
 .account-project-group + .account-project-group { margin-top: 1.7rem; }
@@ -250,16 +250,16 @@ html.preload-view-editor #editor-view, html.preload-view-editor #editor-view.hid
 .account-project-group.is-collapsed .account-project-grid { display: none; }
 .account-project-owner { overflow: hidden; font-size: 0.78rem; text-overflow: ellipsis; }
 .account-project-meta { flex: 0 0 auto; color: #94a3b8; font-size: 0.68rem; }
-.account-project-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(295px, 1fr)); gap: 1.35rem; align-items: stretch; }
+.account-project-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 1.25rem; align-items: stretch; }
 .new-project-card { --clap-ink: #292821; --new-clap-hinge-bg: color-mix(in srgb, var(--card-bg) 52%, var(--bg-color)); display: flex; height: 100%; }
 .new-project-btn {
     display: flex; flex-direction: column; width: 100%; height: 100%; padding: 0; text-align: center;
-    border: 2px dashed var(--text-main); border-radius: 10px; background: color-mix(in srgb, var(--card-bg) 52%, transparent);
+    border: 1.5px dashed var(--text-main); border-radius: 8px; background: color-mix(in srgb, var(--card-bg) 52%, transparent);
     color: var(--text-main); cursor: pointer; overflow: hidden;
     transition: transform 0.2s ease, border-color 0.2s ease, background-color 0.2s ease, box-shadow 0.2s ease;
 }
 .new-project-clap {
-    position: relative; display: flex; align-items: stretch; height: 28px; flex: 0 0 auto;
+    position: relative; display: flex; align-items: stretch; height: 22px; flex: 0 0 auto;
     border-bottom: 1.5px dashed var(--text-main); overflow: hidden;
 }
 .new-project-clap-hinge { position: absolute; left: 0; top: 0; height: 100%; z-index: 2; display: block; pointer-events: none; }
@@ -267,13 +267,13 @@ html.preload-view-editor #editor-view, html.preload-view-editor #editor-view.hid
 .new-project-clap-stripes {
     flex: 1 1 auto; display: block; height: 100%;
     background-image: url("data:image/svg+xml;charset=UTF-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 28' fill='none' stroke='%23292821' stroke-width='1.6' stroke-dasharray='3 3'%3E%3Cpath d='M0 14h24'/%3E%3Cpath d='M12 0l12 14-12 14'/%3E%3Cpath d='M0 0l12 14-12 14'/%3E%3C/svg%3E");
-    background-repeat: repeat-x; background-size: 24px 28px;
+    background-repeat: repeat-x; background-size: 19px 22px;
 }
 .new-project-stage { display: flex; align-items: center; justify-content: center; width: 100%; aspect-ratio: 16/9; }
-.new-project-plus { font-size: 2.6rem; font-weight: 300; line-height: 1; color: var(--text-main); }
+.new-project-plus { font-size: 2.1rem; font-weight: 300; line-height: 1; color: var(--text-main); }
 .new-project-title {
-    flex: 1 1 auto; display: flex; align-items: center; justify-content: center; min-height: 86px; padding: 0.7rem 0.9rem;
-    border-top: 1.5px dashed var(--text-main); font-size: 0.9rem; font-weight: 700; line-height: 1.4; letter-spacing: 0.04em;
+    flex: 1 1 auto; display: flex; align-items: center; justify-content: center; min-height: 70px; padding: 0.5rem 0.68rem;
+    border-top: 1.5px dashed var(--text-main); font-size: 0.84rem; font-weight: 700; line-height: 1.4; letter-spacing: 0.04em;
     color: var(--text-main); transition: color 0.2s ease;
 }
 .project-card-title:hover { color: var(--primary-color); }
@@ -282,7 +282,7 @@ html.preload-view-editor #editor-view, html.preload-view-editor #editor-view.hid
     --clap-ink: #292821;
     --project-card-shadow: var(--text-main);
     display: flex; flex-direction: column; contain: layout style;
-    border: 2px solid var(--text-main); border-radius: 10px; background: var(--card-bg);
+    border: 1.5px solid var(--text-main); border-radius: 8px; background: var(--card-bg);
     overflow: hidden; box-shadow: 2px 3px 0 var(--project-card-shadow);
     transition: transform 0.2s ease, box-shadow 0.2s ease;
 }
@@ -291,14 +291,14 @@ html.preload-view-editor #editor-view, html.preload-view-editor #editor-view.hid
 .project-card[data-access-role="editor"] { --clap-accent: #3b82f6; }
 .project-card[data-access-role="viewer"] { --clap-accent: #e9b84c; }
 .project-card-clap {
-    position: relative; height: 28px; flex: 0 0 auto; display: flex; flex-direction: column;
-    border-bottom: 2px solid var(--text-main); background: var(--clap-ink); overflow: hidden; cursor: pointer;
+    position: relative; height: 22px; flex: 0 0 auto; display: flex; flex-direction: column;
+    border-bottom: 1.5px solid var(--text-main); background: var(--clap-ink); overflow: hidden; cursor: pointer;
 }
 .project-card-clap-hinge { position: absolute; left: 0; top: 0; height: 100%; z-index: 2; display: block; pointer-events: none; }
 .project-card-clap-hinge svg { display: block; height: 100%; width: auto; }
 .project-card-clap-strip { display: block; min-height: 0; }
-.project-card-clap-strip.is-top { flex: 1; border-bottom: 1.5px solid var(--clap-ink); background-image: repeating-linear-gradient(58deg, var(--clap-accent) 0 14px, var(--clap-ink) 14px 28px); }
-.project-card-clap-strip.is-bottom { flex: 1; background-image: repeating-linear-gradient(122deg, var(--clap-accent) 0 14px, var(--clap-ink) 14px 28px); }
+.project-card-clap-strip.is-top { flex: 1; border-bottom: 1.5px solid var(--clap-ink); background-image: repeating-linear-gradient(58deg, var(--clap-accent) 0 11px, var(--clap-ink) 11px 22px); }
+.project-card-clap-strip.is-bottom { flex: 1; background-image: repeating-linear-gradient(122deg, var(--clap-accent) 0 11px, var(--clap-ink) 11px 22px); }
 .project-card-cover-wrap { position: relative; border-bottom: 1.5px solid var(--text-main); }
 .project-card-cover {
     display: block; width: 100%; aspect-ratio: 16/9; padding: 0; border: 0; border-radius: 0;
@@ -310,7 +310,7 @@ html.preload-view-editor #editor-view, html.preload-view-editor #editor-view.hid
     transition: transform 0.34s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.2s ease;
 }
 .project-delete-btn, .project-duplicate-btn, .project-pin-btn {
-    position: absolute; top: 0.48rem; width: 30px; height: 30px; padding: 0;
+    position: absolute; top: 0.4rem; width: 26px; height: 26px; padding: 0;
     border: 1.5px solid var(--text-main); border-radius: 6px;
     background: color-mix(in srgb, var(--card-bg) 92%, transparent); color: var(--text-main);
     display: flex; align-items: center; justify-content: center; cursor: pointer;
@@ -318,10 +318,10 @@ html.preload-view-editor #editor-view, html.preload-view-editor #editor-view.hid
     transition: opacity 0.18s ease, transform 0.18s ease, color 0.18s ease, background-color 0.18s ease;
     z-index: 2;
 }
-.project-duplicate-btn { left: 0.5rem; }
+.project-duplicate-btn { left: 0.4rem; }
 .project-delete-btn { left: 50%; transform: translate(-50%, -6px) scale(0.9); }
-.project-pin-btn { right: 0.5rem; }
-.project-delete-btn svg, .project-duplicate-btn svg, .project-pin-btn svg { width: 16px; height: 16px; stroke: currentColor; }
+.project-pin-btn { right: 0.4rem; }
+.project-delete-btn svg, .project-duplicate-btn svg, .project-pin-btn svg { width: 14px; height: 14px; stroke: currentColor; }
 .project-pin-btn svg path { fill: none; }
 .project-delete-btn:hover { color: #b53128; }
 .project-duplicate-btn:hover, .project-pin-btn:hover { color: #0f172a; }
@@ -329,11 +329,11 @@ html.preload-view-editor #editor-view, html.preload-view-editor #editor-view.hid
 .project-card.pinned .project-pin-btn svg path { fill: currentColor; }
 .project-card.pinned .project-pin-btn:hover { color: #e9b84c; }
 .project-card-body {
-    flex: 1 1 auto; display: flex; align-items: center; min-height: 50px; padding: 0.7rem 0.9rem;
+    flex: 1 1 auto; display: flex; align-items: center; min-height: 40px; padding: 0.5rem 0.68rem;
     background: var(--card-bg); cursor: pointer;
 }
 .project-card-title {
-    width: 100%; font-size: 0.95rem; line-height: 1.4; font-weight: 700; letter-spacing: 0.02em;
+    width: 100%; font-size: 0.86rem; line-height: 1.38; font-weight: 700; letter-spacing: 0.02em;
     cursor: pointer; transition: color 0.18s ease; border-radius: 6px; outline: none;
     display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere;
 }
@@ -344,15 +344,15 @@ html.preload-view-editor #editor-view, html.preload-view-editor #editor-view.hid
 .project-card-footer {
     display: flex; align-items: stretch; justify-content: space-between;
     border-top: 1.5px solid var(--text-main); background: var(--card-bg);
-    font-size: 0.72rem; font-variant-numeric: tabular-nums; cursor: pointer;
+    font-size: 0.67rem; font-variant-numeric: tabular-nums; cursor: pointer;
 }
 .project-card-updated {
-    display: flex; align-items: center; gap: 0.28rem; padding: 0.5rem 0.9rem;
+    display: flex; align-items: center; gap: 0.28rem; padding: 0.4rem 0.48rem 0.4rem 0.68rem; min-width: 0; overflow: hidden; text-overflow: ellipsis;
     letter-spacing: 0.04em; color: var(--text-muted); white-space: nowrap;
 }
 .project-card-date-prefix { font-weight: 800; letter-spacing: 0.08em; color: var(--text-muted); }
 .project-card-shots {
-    display: flex; align-items: center; padding: 0.5rem 0.9rem; border-left: 1.5px solid var(--text-main);
+    display: flex; align-items: center; padding: 0.4rem 0.6rem; border-left: 1.5px solid var(--text-main);
     font-weight: 800; letter-spacing: 0.06em; color: var(--text-main); white-space: nowrap;
 }
 
@@ -1340,7 +1340,7 @@ body.is-sorting { cursor: grabbing; }
     .home-header { gap: 1rem; padding: 1rem 1.15rem; top: 0.9rem; flex-wrap: wrap; }
     .home-toolbar-actions { width: 100%; justify-content: space-between; }
     .home-search { min-width: 0; width: min(360px, 100%); flex: 1 1 220px; }
-    .projects-grid, .account-project-grid { grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 1.2rem; }
+    .projects-grid, .account-project-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1.2rem; }
     .account-actions { width: 100%; flex-wrap: wrap; }
     .inline-form { grid-template-columns: 1fr; }
 }
@@ -1729,11 +1729,11 @@ html.is-mobile-view .edit-lock-banner { display: none !important; }
     }
 
     .projects-grid, .account-project-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.75rem; max-width: 100%; }
-    .project-card-clap { height: 20px; }
-    .project-card-body { min-height: 44px; padding: 0.45rem 0.55rem; }
-    .project-card-title { font-size: 0.86rem; }
-    .project-card-footer { font-size: 0.64rem; }
-    .project-card-updated, .project-card-shots { padding: 0.36rem 0.45rem; }
+    .project-card-clap { height: 18px; }
+    .project-card-body { min-height: 38px; padding: 0.42rem 0.5rem; }
+    .project-card-title { font-size: 0.82rem; }
+    .project-card-footer { font-size: 0.62rem; }
+    .project-card-updated, .project-card-shots { padding: 0.34rem 0.42rem; }
     .project-card-updated { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
     .project-card-date-prefix { display: none; }
     .project-card, .project-card:hover { transform: none; box-shadow: 2px 2px 0 var(--project-card-shadow); }
