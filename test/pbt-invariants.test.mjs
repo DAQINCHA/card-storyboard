@@ -1077,7 +1077,7 @@ registerInvariant(
   test,
   'I-C2',
   'script.js personal undo must check for remote card mutation (not just active remoteItemLocks)',
-  { knownBrokenInBaseline: true, reason: 'performUndo only checks findBlockingRemoteLockKey(deltaOps) against active remoteItemLocks' },
+  { knownBrokenInBaseline: false, reason: 'performUndo only checks findBlockingRemoteLockKey(deltaOps) against active remoteItemLocks' },
   () => {
     const scriptSrc = readRepoFile('public/script.js');
     const performUndoBody = extractBraceBlock(scriptSrc, 'function performUndo()');
@@ -1093,7 +1093,7 @@ registerInvariant(
   test,
   'I-C7',
   'script.js claimCardLock must track per-key release timers (not a single focusReleaseTimer)',
-  { knownBrokenInBaseline: true, reason: 'claimCardLock & scheduleReleaseCard share a single scalar focusReleaseTimer' },
+  { knownBrokenInBaseline: false, reason: 'claimCardLock & scheduleReleaseCard share a single scalar focusReleaseTimer' },
   () => {
     const scriptSrc = readRepoFile('public/script.js');
     const claimBody = extractBraceBlock(scriptSrc, 'function claimCardLock(itemKey)');
@@ -1110,7 +1110,7 @@ registerInvariant(
   test,
   'I-C9',
   'script.js saveState .finally must not require lockBlockedItemKeys.size === 0 to save unlocked dirty cards',
-  { knownBrokenInBaseline: true, reason: 'saveState .finally() gates retry with lockBlockedItemKeys.size === 0' },
+  { knownBrokenInBaseline: false, reason: 'saveState .finally() gates retry with lockBlockedItemKeys.size === 0' },
   () => {
     const scriptSrc = readRepoFile('public/script.js');
     const saveStateBody = extractBraceBlock(scriptSrc, 'async function saveState()');
@@ -1129,7 +1129,7 @@ registerInvariant(
   test,
   'I-C11',
   'script.js handleCollabInit must detect data.version > currentProject.version and resync missed updates',
-  { knownBrokenInBaseline: true, reason: 'handleCollabInit ignores data.version completely' },
+  { knownBrokenInBaseline: false, reason: 'handleCollabInit ignores data.version completely' },
   () => {
     const scriptSrc = readRepoFile('public/script.js');
     const initBody = extractBraceBlock(scriptSrc, 'function handleCollabInit(data)');
@@ -1144,7 +1144,7 @@ registerInvariant(
   test,
   'I-C12',
   'script.js applyRemoteProjectUpdate must refresh open Rundown view',
-  { knownBrokenInBaseline: true, reason: 'applyRemoteProjectUpdate skips rundown update when active view is rundown and never calls refreshProject/applyRundownState' },
+  { knownBrokenInBaseline: false, reason: 'applyRemoteProjectUpdate skips rundown update when active view is rundown and never calls refreshProject/applyRundownState' },
   () => {
     const scriptSrc = readRepoFile('public/script.js');
     const body = extractBraceBlock(scriptSrc, 'function applyRemoteProjectUpdate(payload)');
@@ -1159,7 +1159,7 @@ registerInvariant(
   test,
   'I-C16',
   'script.js buildCardInsertTriggers trailing + trigger at end of scene must not anchor to next scene first card',
-  { knownBrokenInBaseline: true, reason: 'buildCardInsertTriggers computes nextRow across all rows without checking scene-divider boundaries' },
+  { knownBrokenInBaseline: false, reason: 'buildCardInsertTriggers computes nextRow across all rows without checking scene-divider boundaries' },
   () => {
     const scriptSrc = readRepoFile('public/script.js');
     const body = extractBraceBlock(scriptSrc, 'function buildCardInsertTriggers()');
@@ -1174,7 +1174,7 @@ registerInvariant(
   test,
   'I-C17',
   'script.js updateTotalDuration / sumSceneCardsDuration must not sum hidden non-first cards in a shot group',
-  { knownBrokenInBaseline: true, reason: 'sumSceneCardsDuration and updateTotalDuration sum all .shot-time-input including hidden non-first grouped cards' },
+  { knownBrokenInBaseline: false, reason: 'sumSceneCardsDuration and updateTotalDuration sum all .shot-time-input including hidden non-first grouped cards' },
   () => {
     const scriptSrc = readRepoFile('public/script.js');
     const sumBody = extractBraceBlock(scriptSrc, 'function sumSceneCardsDuration(cards)');
@@ -1191,7 +1191,7 @@ registerInvariant(
   test,
   'I-C18',
   'script.js removeOnlyLeadingSceneDividerIfNeeded must exclude .card-insert-layer',
-  { knownBrokenInBaseline: true, reason: 'removeOnlyLeadingSceneDividerIfNeeded inspects storyboardGrid.children without excluding .card-insert-layer' },
+  { knownBrokenInBaseline: false, reason: 'removeOnlyLeadingSceneDividerIfNeeded inspects storyboardGrid.children without excluding .card-insert-layer' },
   () => {
     const scriptSrc = readRepoFile('public/script.js');
     const body = extractBraceBlock(scriptSrc, 'function removeOnlyLeadingSceneDividerIfNeeded()');
@@ -1206,7 +1206,7 @@ registerInvariant(
   test,
   'I-C19',
   'script.js applyEditorAccess must not disable .scene-divider-toggle-btn in read-only mode',
-  { knownBrokenInBaseline: true, reason: 'applyEditorAccess disables all buttons inside storyboardGrid including .scene-divider-toggle-btn' },
+  { knownBrokenInBaseline: false, reason: 'applyEditorAccess disables all buttons inside storyboardGrid including .scene-divider-toggle-btn' },
   () => {
     const scriptSrc = readRepoFile('public/script.js');
     const body = extractBraceBlock(scriptSrc, 'function applyEditorAccess()');
@@ -1256,7 +1256,7 @@ registerInvariant(
   test,
   'I-C23',
   'script.js opening Rundown on newly seeded unsaved project must reflect the 5 seeded cards',
-  { knownBrokenInBaseline: true, reason: 'openRundownView passes currentProject (with empty shots) instead of DOM snapshot when seeded cards have hasUnsavedChanges=false' },
+  { knownBrokenInBaseline: false, reason: 'openRundownView passes currentProject (with empty shots) instead of DOM snapshot when seeded cards have hasUnsavedChanges=false' },
   () => {
     const scriptSrc = readRepoFile('public/script.js');
     const openRundownBody = extractBraceBlock(scriptSrc, 'async function openRundownView(options = {})');
@@ -1275,7 +1275,7 @@ registerInvariant(
   test,
   'I-C24',
   'script.js handleMobileViewChange must reset rundownLockHeld/orderLockHeld and restore collab banner on desktop',
-  { knownBrokenInBaseline: true, reason: 'handleMobileViewChange does not reset rundownLockHeld/orderLockHeld and does not call renderCollabStatusBanner on return to desktop' },
+  { knownBrokenInBaseline: false, reason: 'handleMobileViewChange does not reset rundownLockHeld/orderLockHeld and does not call renderCollabStatusBanner on return to desktop' },
   () => {
     const scriptSrc = readRepoFile('public/script.js');
     const body = extractBraceBlock(scriptSrc, 'async function handleMobileViewChange()');
@@ -1483,7 +1483,7 @@ registerInvariant(
   test,
   'I-C33',
   'script.js addShot(true) must clear inline opacity/transform/transition after entry animation',
-  { knownBrokenInBaseline: true, reason: 'addShot sets card.style.opacity/transform/transition without clearing them after transition' },
+  { knownBrokenInBaseline: false, reason: 'addShot sets card.style.opacity/transform/transition without clearing them after transition' },
   () => {
     const scriptSrc = readRepoFile('public/script.js');
     const addShotBody = extractBraceBlock(scriptSrc, 'function addShot(animate = true, shotData = null, options = {})');
@@ -1525,7 +1525,7 @@ registerInvariant(
   test,
   'I-C35',
   'Performance: rundown.js setReadOnly(same) is a no-op and addShot avoids per-field rAF autoResizeTextarea cascades',
-  { knownBrokenInBaseline: true, reason: 'setReadOnly unconditionally re-renders DOM and addShot queues per-field requestAnimationFrame(autoResizeTextarea)' },
+  { knownBrokenInBaseline: false, reason: 'setReadOnly unconditionally re-renders DOM and addShot queues per-field requestAnimationFrame(autoResizeTextarea)' },
   async () => {
     await withMockRundownEnv(({ controller, elements }) => {
       controller.open({ name: 'Perf', shots: [makeCard('c1')], rundown: { version: 1, days: [] } }, { readOnly: true });

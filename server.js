@@ -180,11 +180,11 @@ const toProjectSummary = (row, user, summary) => ({
   capabilities: roleCapabilities(row.access_role, user?.isAdmin)
 });
 
-function toProjectDetail(row, user, { share = false, lock = null } = {}) {
-  const shots = safeParseShots(row.shots_json);
+function toProjectDetail(row, user, { share = false, lock = null, parsedShots = null, parsedRundown = null } = {}) {
+  const shots = Array.isArray(parsedShots) ? parsedShots : safeParseShots(row.shots_json);
   return {
     id: row.id, name: row.name, scene: row.scene, aspectRatio: row.aspect_ratio,
-    shots: decorateShotsWithImageUrls(row.id, shots, share), rundown: normalizeRundown(row.rundown_json, collectValidShotUnitIds(shots)),
+    shots: decorateShotsWithImageUrls(row.id, shots, share), rundown: parsedRundown || normalizeRundown(row.rundown_json, collectValidShotUnitIds(shots)),
     updatedAt: row.updated_at, version: row.version, accessRole: share ? 'anonymous' : (user?.isAdmin ? 'admin' : row.access_role),
     capabilities: share ? { canView: true, canEdit: false, canDuplicate: false, canDelete: false, canManageMembers: false, canManageShareLinks: false, canTransferOwnership: false, canForceLock: false, canExportPdf: true } : roleCapabilities(row.access_role, user?.isAdmin),
     editLock: lock
@@ -242,7 +242,9 @@ function createStoryboardStore(databasePath) {
     revokeSessionsByUser: p('UPDATE user_sessions SET revoked_at = COALESCE(revoked_at, ?) WHERE user_id = ?'),
     getProjectRow: p('SELECT id, name, scene, aspect_ratio, shots_json, rundown_json, updated_at, version FROM projects WHERE id = ?'),
     getProjectShotsJson: p('SELECT shots_json FROM projects WHERE id = ?'),
+    getProjectBody: p('SELECT shots_json, rundown_json FROM projects WHERE id = ?'),
     getProjectAccess: p('SELECT p.id, p.name, p.scene, p.aspect_ratio, p.shots_json, p.rundown_json, p.updated_at, p.version, pm.role AS access_role FROM projects p LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = ? WHERE p.id = ? AND (? = 1 OR pm.user_id IS NOT NULL)'),
+    getProjectMetaAccess: p('SELECT p.id, p.name, p.scene, p.aspect_ratio, p.updated_at, p.version, pm.role AS access_role FROM projects p LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = ? WHERE p.id = ? AND (? = 1 OR pm.user_id IS NOT NULL)'),
     listProjectsMeta: p("SELECT p.id, p.name, p.scene, p.aspect_ratio, p.updated_at, p.version, pm.role AS access_role, owner.id AS owner_id, owner.username AS owner_username, owner.display_name AS owner_display_name FROM projects p LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = ? JOIN project_members ownership ON ownership.project_id = p.id AND ownership.role = 'owner' JOIN users owner ON owner.id = ownership.user_id WHERE ? = 1 OR pm.user_id IS NOT NULL"),
     listOwnedProjectNames: p("SELECT p.name FROM projects p JOIN project_members pm ON pm.project_id = p.id WHERE pm.user_id = ? AND pm.role = 'owner'"),
     createProject: p("INSERT INTO projects (name, scene, aspect_ratio, shots_json, rundown_json, updated_at, version) VALUES (?, '', '16/9', '[]', '{\"version\":1,\"days\":[]}', strftime('%Y-%m-%d %H:%M:%S', 'now', 'localtime'), 1)"),
@@ -305,7 +307,9 @@ function createStoryboardStore(databasePath) {
   }
   stmts.cleanupExpiredSessions.run(Date.now(), Date.now());
 
-  const projectSummaryCache = new Map();
+  const projectSummaryCache = new Map(), parsedProjectCache = new Map();
+  const setParsedProjectCache = (pid, version, shots, rundown) => { parsedProjectCache.delete(pid); if (parsedProjectCache.size >= 16) parsedProjectCache.delete(parsedProjectCache.keys().next().value); parsedProjectCache.set(pid, { version, shots, rundown }); };
+  const cacheProjectState = (pid, version, shots, rundown) => { setParsedProjectCache(pid, version, shots, rundown); projectSummaryCache.set(pid, { version, ...summarizeShots(shots) }); };
   const transaction = (action, mode = 'IMMEDIATE') => {
     db.exec(`BEGIN ${mode}`);
     try { const res = action(); db.exec('COMMIT'); return res; } catch (err) { db.exec('ROLLBACK'); throw err; }
@@ -343,9 +347,9 @@ function createStoryboardStore(databasePath) {
   function revokeSession(sid) { stmts.revokeSessionById.run(Date.now(), sid); stmts.deleteLocksBySession.run(sid); stmts.deleteItemLocksBySession.run(sid); }
   function revokeUserSessions(uid) { stmts.revokeSessionsByUser.run(Date.now(), uid); stmts.deleteLocksByUser.run(uid); stmts.deleteItemLocksByUser.run(uid); }
 
-  const getProjectAccess = (projectId, user) => stmts.getProjectAccess.get(user.id, projectId, user.isAdmin ? 1 : 0) || null;
-  function requireProjectAccess(projectId, user, permission = 'view') {
-    const row = getProjectAccess(projectId, user);
+  const getProjectAccess = (projectId, user, includeBody = true) => (includeBody ? stmts.getProjectAccess : stmts.getProjectMetaAccess).get(user.id, projectId, user.isAdmin ? 1 : 0) || null;
+  function requireProjectAccess(projectId, user, permission = 'view', includeBody = true) {
+    const row = getProjectAccess(projectId, user, includeBody);
     if (!row) throw new HttpError(404, 'Project not found', 'project_not_found');
     const permKey = { view: 'canView', edit: 'canEdit', manage: 'canManageMembers', delete: 'canDelete', duplicate: 'canDuplicate' }[permission];
     if (!roleCapabilities(row.access_role, user.isAdmin)[permKey]) throw new HttpError(404, 'Project not found', 'project_not_found');
@@ -392,8 +396,9 @@ function createStoryboardStore(databasePath) {
       }
       return getProjectAccess(projectId, user);
     });
-    projectSummaryCache.set(row.id, { version: row.version, ...summarizeShots(safeParseShots(row.shots_json)) });
-    return toProjectDetail(row, user);
+    const createdShots = safeParseShots(row.shots_json);
+    projectSummaryCache.set(row.id, { version: row.version, ...summarizeShots(createdShots) });
+    return toProjectDetail(row, user, { parsedShots: createdShots });
   }
 
   function normalizeShotsForStorage(projectId, shots, preferredUnitIds = new Set()) {
@@ -423,7 +428,7 @@ function createStoryboardStore(databasePath) {
   const getLockRow = (pid) => stmts.getLockRow.get(pid) || null;
   function currentLock(pid) { const r = getLockRow(pid); if (!r) return null; if (r.expires_at <= Date.now()) { stmts.deleteLock.run(pid); return null; } return r; }
   function touchProjectPresence(pid, user, session, presenceId) {
-    requireProjectAccess(pid, user, 'view');
+    requireProjectAccess(pid, user, 'view', false);
     const id = requireClientId(presenceId), now = Date.now();
     stmts.deleteExpiredPresence.run(now); stmts.upsertPresence.run(pid, user.id, session.id, id, now, now + PROJECT_PRESENCE_MS);
     return { expiresAt: now + PROJECT_PRESENCE_MS };
@@ -434,7 +439,7 @@ function createStoryboardStore(databasePath) {
   const publicLock = (r, sid = null) => (r ? { held: true, isMine: r.session_id === sid, userId: r.user_id, username: r.username, displayName: r.display_name, avatarUrl: buildAvatarUrl(r.user_id, r.avatar_updated_at), acquiredAt: r.acquired_at, heartbeatAt: r.heartbeat_at, expiresAt: r.expires_at } : { held: false, isMine: false });
 
   function acquireLock(projectId, user, session, force = false) {
-    const project = requireProjectAccess(projectId, user, 'edit');
+    const project = requireProjectAccess(projectId, user, 'edit', false);
     const existing = currentLock(projectId);
     if (existing && existing.session_id !== session.id && !(force && roleCapabilities(project.access_role, user.isAdmin).canForceLock)) {
       throw new HttpError(423, 'Project is being edited by another user', 'project_locked', publicLock(existing, session.id));
@@ -460,7 +465,7 @@ function createStoryboardStore(databasePath) {
     return new HttpError(423, 'Edit lock is no longer valid', 'edit_lock_lost', holder ? publicLock(holder, session.id) : null);
   };
   function heartbeatLock(projectId, user, session, rawLease) {
-    requireProjectAccess(projectId, user, 'edit');
+    requireProjectAccess(projectId, user, 'edit', false);
     // Renew untouched expired leases for the same holder so hidden tabs / sleeping laptops recover.
     if (!leaseMatches(getLockRow(projectId), session, rawLease)) throw editLockLostError(projectId, session);
     const now = Date.now();
@@ -476,14 +481,14 @@ function createStoryboardStore(databasePath) {
   });
 
   function listItemLocks(projectId, user, clientId = '') {
-    requireProjectAccess(projectId, user, 'view');
+    requireProjectAccess(projectId, user, 'view', false);
     const now = Date.now();
     stmts.deleteExpiredItemLocks.run(projectId, now);
     return stmts.listActiveItemLocks.all(projectId, now).map((r) => publicItemLock(r, clientId));
   }
 
   function acquireItemLock(projectId, user, session, { itemKey, clientId, force = false } = {}) {
-    const project = requireProjectAccess(projectId, user, 'edit');
+    const project = requireProjectAccess(projectId, user, 'edit', false);
     const key = normalizeItemKey(itemKey);
     if (!key) throw new HttpError(400, 'Item key is invalid', 'invalid_item_key');
     const cid = requireClientId(clientId);
@@ -504,7 +509,7 @@ function createStoryboardStore(databasePath) {
   }
 
   function heartbeatItemLocks(projectId, user, session, { clientId, itemKeys = null } = {}) {
-    requireProjectAccess(projectId, user, 'edit');
+    requireProjectAccess(projectId, user, 'edit', false);
     const cid = requireClientId(clientId);
     const now = Date.now();
     const expiresAt = now + ITEM_LOCK_MS;
@@ -526,23 +531,21 @@ function createStoryboardStore(databasePath) {
     try { return listItemLocks(projectId, user, cid); } catch { return []; }
   }
 
-  function commitProjectVersion(projectId, user, session, expectedVersion, { name, scene, aspectRatio, normalizedShots, rundownSource }) {
+  function commitProjectVersion(projectId, user, session, expectedVersion, { name, scene, aspectRatio, normalizedShots, rundownSource }, currentRow = null) {
     const normalizedRundown = normalizeRundown(rundownSource, collectValidShotUnitIds(normalizedShots));
     const res = stmts.updateProject.run(name, scene, aspectRatio, JSON.stringify(normalizedShots), JSON.stringify(normalizedRundown), projectId, expectedVersion);
     if (Number(res.changes) !== 1) throw new HttpError(409, 'Project was changed by another editor', 'version_conflict');
-    const updatedRow = getProjectAccess(projectId, user);
-    return { updatedRow, detail: toProjectDetail(updatedRow, user, { lock: publicLock(currentLock(projectId), session.id) }) };
+    const updatedRow = getProjectAccess(projectId, user, false) || currentRow;
+    return { updatedRow, detail: toProjectDetail(updatedRow, user, { lock: publicLock(currentLock(projectId), session.id), parsedShots: normalizedShots, parsedRundown: normalizedRundown }), normalizedRundown };
   }
 
   function applyProjectOps(projectId, user, session, { clientId, ops } = {}) {
-    requireProjectAccess(projectId, user, 'edit');
+    requireProjectAccess(projectId, user, 'edit', false);
     const cid = requireClientId(clientId);
     if (!Array.isArray(ops) || ops.length < 1 || ops.length > 2000) throw new HttpError(400, 'Operation batch is invalid', 'invalid_op');
 
-    let normalizedShotsRef = null;
-    let appliedOps = [];
-    const { updatedRow, detail } = transaction(() => {
-      const current = getProjectAccess(projectId, user);
+    const { updatedRow, detail, normalizedRundown, normalizedShots, appliedOps } = transaction(() => {
+      const current = getProjectAccess(projectId, user, false);
       if (!current) throw new HttpError(404, 'Project not found', 'project_not_found');
       const existingEditLock = currentLock(projectId);
       if (existingEditLock && existingEditLock.session_id !== session.id) {
@@ -553,7 +556,11 @@ function createStoryboardStore(databasePath) {
       for (const row of stmts.listProjectItemLocks.all(projectId)) { if (row.client_id !== cid) foreignLocks.set(row.item_key, row); }
       const assertUnlocked = (key) => { if (foreignLocks.has(key)) throw new HttpError(423, 'Item is being edited by another user', 'item_locked', publicItemLock(foreignLocks.get(key), cid)); };
 
-      let { name, scene } = current, aspectRatio = current.aspect_ratio, shots = ensureCardIds(safeParseShots(current.shots_json)).shots, rundownSource = current.rundown_json;
+      const cached = parsedProjectCache.get(projectId);
+      const bodyRow = cached && cached.version === current.version ? null : stmts.getProjectBody.get(projectId);
+      let shots = bodyRow ? ensureCardIds(safeParseShots(bodyRow.shots_json)).shots : cached.shots.slice();
+      let rundownSource = bodyRow ? bodyRow.rundown_json : cached.rundown;
+      let { name, scene } = current, aspectRatio = current.aspect_ratio;
       const lockedCardUnitBefore = new Map();
       for (const s of shots) { if (s && typeof s === 'object' && !isSceneDividerShot(s) && s.cardId && foreignLocks.has(`card:${s.cardId}`)) lockedCardUnitBefore.set(s.cardId, s.shotUnitId); }
 
@@ -619,19 +626,17 @@ function createStoryboardStore(databasePath) {
           if (!afterUnits.has(cardId) || afterUnits.get(cardId) !== beforeUnitId) throw new HttpError(423, 'Item is being edited by another user', 'item_locked', publicItemLock(foreignLocks.get(`card:${cardId}`), cid));
         }
       }
-      normalizedShotsRef = normalizedShots;
-      appliedOps = txAppliedOps;
-      return commitProjectVersion(projectId, user, session, current.version, { name, scene, aspectRatio, normalizedShots, rundownSource });
+      return { ...commitProjectVersion(projectId, user, session, current.version, { name, scene, aspectRatio, normalizedShots, rundownSource }, current), normalizedShots, appliedOps: txAppliedOps };
     });
 
-    projectSummaryCache.set(projectId, { version: updatedRow.version, ...summarizeShots(normalizedShotsRef) });
+    cacheProjectState(projectId, updatedRow.version, normalizedShots, normalizedRundown);
     return { project: detail, itemLocks: listItemLocks(projectId, user, cid), appliedOps };
   }
 
   function saveProject(projectId, user, session, rawLease, payload) {
-    let normalizedShotsRef = null;
-    const { updatedRow, detail } = transaction(() => {
-      const current = requireProjectAccess(projectId, user, 'edit');
+    const { updatedRow, detail, normalizedShots, normalizedRundown } = transaction(() => {
+      const hasBody = Array.isArray(payload.shots) && Object.prototype.hasOwnProperty.call(payload, 'rundown');
+      const current = requireProjectAccess(projectId, user, 'edit', !hasBody);
       if (!validateLease(projectId, session, rawLease)) throw editLockLostError(projectId, session);
       stmts.deleteExpiredItemLocks.run(projectId, Date.now());
       const foreignItemLock = stmts.findForeignSessionItemLock.get(projectId, session.id);
@@ -644,17 +649,16 @@ function createStoryboardStore(databasePath) {
       const shots = Array.isArray(payload.shots) ? payload.shots : safeParseShots(current.shots_json);
       const rundownSource = Object.prototype.hasOwnProperty.call(payload, 'rundown') ? payload.rundown : current.rundown_json;
       const normalizedShots = normalizeShotsForStorage(projectId, shots, collectRundownShotUnitIds(rundownSource));
-      normalizedShotsRef = normalizedShots;
-      return commitProjectVersion(projectId, user, session, baseVersion, { name, scene, aspectRatio, normalizedShots, rundownSource });
+      return { ...commitProjectVersion(projectId, user, session, baseVersion, { name, scene, aspectRatio, normalizedShots, rundownSource }, current), normalizedShots };
     });
-    projectSummaryCache.set(projectId, { version: updatedRow.version, ...summarizeShots(normalizedShotsRef) });
+    cacheProjectState(projectId, updatedRow.version, normalizedShots, normalizedRundown);
     return detail;
   }
 
   function deleteProject(projectId, user) {
-    requireProjectAccess(projectId, user, 'delete');
+    requireProjectAccess(projectId, user, 'delete', false);
     transaction(() => { audit('project_deleted', { actorUserId: user.id, projectId, metadata: { deletedProjectId: projectId } }); stmts.deleteProject.run(projectId); });
-    projectSummaryCache.delete(projectId);
+    projectSummaryCache.delete(projectId); parsedProjectCache.delete(projectId);
   }
 
   const listMembers = (projectId, user) => { requireProjectAccess(projectId, user, 'manage'); return stmts.listMembers.all(projectId).map((r) => ({ id: r.id, username: r.username, displayName: r.display_name, role: r.role, createdAt: r.created_at, updatedAt: r.updated_at })); };
@@ -799,7 +803,12 @@ function createStoryboardStore(databasePath) {
     db, audit, publicUser, getUserByUsername, getUserProfile, createSession, getSession, revokeSession, revokeUserSessions,
     listProjects, getProjectAccess, requireProjectAccess, createProject,
     getImage: (pid, iid) => stmts.getImage.get(pid, iid) || null, getImageMeta: (pid, iid) => stmts.getImageMeta.get(pid, iid) || null,
-    getProjectDetail: (pid, user, sid) => toProjectDetail(requireProjectAccess(pid, user, 'view'), user, { lock: publicLock(currentLock(pid), sid) }),
+    getProjectDetail: (pid, user, sid) => {
+      const meta = requireProjectAccess(pid, user, 'view', false);
+      const cached = parsedProjectCache.get(pid);
+      if (cached && cached.version === meta.version) return toProjectDetail(meta, user, { lock: publicLock(currentLock(pid), sid), parsedShots: cached.shots, parsedRundown: cached.rundown });
+      return toProjectDetail(getProjectAccess(pid, user, true), user, { lock: publicLock(currentLock(pid), sid) });
+    },
     acquireLock, heartbeatLock, releaseLock, saveProject, deleteProject, listItemLocks, acquireItemLock, heartbeatItemLocks, releaseItemLock, applyProjectOps,
     touchProjectPresence, releaseProjectPresence, listActivePresenceUserIds, listMembers, addOrUpdateMember, addOrUpdateMembers, listMemberCandidates,
     removeMember, transferOwnership, listShareLinks, createShareLink, revokeShareLink, getShare, getSharedProject, listUsers, createUser, registerUser,
@@ -979,9 +988,9 @@ function createStoryboardApplication({
   }
 
   function handleSseSubscribe({ req, res, url, auth, projectId }) {
-    const currentProject = store.requireProjectAccess(projectId, auth.user, 'view');
+    const currentProject = store.requireProjectAccess(projectId, auth.user, 'view', false);
     const clientId = url.searchParams.get('clientId') || '';
-    const mode = url.searchParams.get('mode') === 'delta' ? 'delta' : 'full';
+    const mode = url.searchParams.get('mode') === 'full' ? 'full' : 'delta';
     const canEdit = roleCapabilities(currentProject.access_role, auth.user.isAdmin).canEdit;
     res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
     res.flushHeaders?.();
@@ -1082,7 +1091,7 @@ function createStoryboardApplication({
     ['GET', /^\/api\/projects\/([^/]+)\/images\/([^/]+)$/, ({ req, res, auth, match }) => {
       const pid = normalizeProjectId(match[1]);
       if (!pid) throw new HttpError(404, 'Image not found', 'image_not_found');
-      store.requireProjectAccess(pid, auth.user, 'view');
+      store.requireProjectAccess(pid, auth.user, 'view', false);
       return serveProjectImage(req, res, pid, match[2]);
     }],
     ['POST', /^\/api\/projects\/(\d+)\/lock$/, CJ, ({ res, auth, body, projectId }) => sendJson(res, 200, store.acquireLock(projectId, auth.user, auth.session, Boolean(body.force)))],

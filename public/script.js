@@ -2,324 +2,127 @@ import { ApiError, apiRequest } from './js/api.js';
 import { bootstrapAccess, createAvatarElement } from './js/auth.js';
 import { openSharingDialog } from './js/sharing.js';
 import {
-    DEFAULT_SCENE_HEADER_COLOR,
-    DEFAULT_TEXT_COLOR_TOKEN,
-    TEXT_COLOR_OPTIONS,
-    buildPresetSceneColorRows,
-    isLightSceneHeaderColor,
-    normalizeSceneHeaderColor
+    DEFAULT_SCENE_HEADER_COLOR, DEFAULT_TEXT_COLOR_TOKEN, TEXT_COLOR_OPTIONS,
+    buildPresetSceneColorRows, isLightSceneHeaderColor, normalizeSceneHeaderColor
 } from './js/color-utils.js';
 import {
-    cleanupEditableFieldMarkup,
-    getEditableFieldHtml,
-    getEditablePlainText,
-    insertPlainTextIntoEditableField,
-    isEditableShotField,
-    setEditableFieldContent
+    cleanupEditableFieldMarkup, getEditableFieldHtml, getEditablePlainText,
+    insertPlainTextIntoEditableField, isEditableShotField, setEditableFieldContent
 } from './js/editable-utils.js';
 import {
-    buildPrintImageUrlMap,
-    compressUploadImageToDataUrl,
-    copyImageSrcToClipboard,
-    waitForImagesDecoded
+    buildPrintImageUrlMap, compressUploadImageToDataUrl, copyImageSrcToClipboard, waitForImagesDecoded
 } from './js/image-utils.js';
+import { perfMeasureAsync, perfMeasureSync, perfNow, perfRecord, perfState } from './js/perf.js';
 import {
-    perfMeasureAsync,
-    perfMeasureSync,
-    perfNow,
-    perfRecord,
-    perfState
-} from './js/perf.js';
-import {
-    PROJECT_STORAGE_KEY,
-    VIEW_STORAGE_KEY,
-    normalizeProjectId,
-    resolveRouteFromHistoryState,
-    resolveRouteFromLocation,
-    syncBrowserHistory
+    PROJECT_STORAGE_KEY, VIEW_STORAGE_KEY, normalizeProjectId,
+    resolveRouteFromHistoryState, resolveRouteFromLocation, syncBrowserHistory
 } from './js/router.js';
 import { createRundownController } from './js/rundown.js';
 import { createProjectHistory } from './js/history.js';
+import { cacheImageSourceToRecovery, createImageRecoveryCache } from './js/image-recovery-cache.js';
 import {
-    cacheImageSourceToRecovery,
-    createImageRecoveryCache
-} from './js/image-recovery-cache.js';
-import {
-    clearOfflineOpsDraft,
-    computeProjectDiffOps,
-    createCollabClient,
-    loadOfflineOpsDraft,
-    saveOfflineOpsDraft
+    clearOfflineOpsDraft, computeProjectDiffOps, createCollabClient,
+    loadOfflineOpsDraft, saveOfflineOpsDraft
 } from './js/collab.js';
 
-const ACCESS_ROLE_LABELS = Object.freeze({
-    anonymous: '只读',
-    viewer: '只读',
-    owner: '所有者',
-    editor: '可编辑',
-    admin: '管理员'
-});
-
+const ACCESS_ROLE_LABELS = Object.freeze({ anonymous: '只读', viewer: '只读', owner: '所有者', editor: '可编辑', admin: '管理员' });
 const SHOT_SIZE_OPTIONS = Object.freeze(['大特写', '特写', '近景', '中景', '全景', '远景']);
-const CAMERA_MOVEMENT_OPTIONS = Object.freeze([
-    '固定', '推进', '拉远', '摇', '移', '前进跟', '后退跟', '环绕', '长镜头'
-]);
+const CAMERA_MOVEMENT_OPTIONS = Object.freeze(['固定', '推进', '拉远', '摇', '移', '前进跟', '后退跟', '环绕', '长镜头']);
 
 document.addEventListener('DOMContentLoaded', async () => {
-    const copyrightYear = document.getElementById('copyright-year');
-    if (copyrightYear) {
-        const currentYear = String(new Date().getFullYear());
-        copyrightYear.textContent = currentYear;
-        copyrightYear.dateTime = currentYear;
-    }
+    const $ = (id) => document.getElementById(id);
+    const el = (tag, cls = '', text = '', attrs = null) => {
+        const node = document.createElement(tag);
+        if (cls) node.className = cls;
+        if (text) node.textContent = text;
+        if (attrs) Object.entries(attrs).forEach(([k, v]) => node.setAttribute(k, v));
+        return node;
+    };
 
+    const copyrightYear = $('copyright-year');
+    if (copyrightYear) { const y = String(new Date().getFullYear()); copyrightYear.textContent = y; copyrightYear.dateTime = y; }
     const accessContext = await bootstrapAccess();
-    if (!accessContext) {
-        document.documentElement.classList.remove('preload-view-home', 'preload-view-editor');
-        return;
-    }
+    if (!accessContext) { document.documentElement.classList.remove('preload-view-home', 'preload-view-editor'); return; }
     const isShareMode = accessContext.mode === 'share';
-
-    // —— 移动查看模式（<= 768px）：只读、不抢编辑锁 ——
     const MOBILE_VIEW_QUERY = '(max-width: 768px)';
-    const mobileViewMedia = typeof window.matchMedia === 'function'
-        ? window.matchMedia(MOBILE_VIEW_QUERY)
-        : null;
+    const mobileViewMedia = typeof window.matchMedia === 'function' ? window.matchMedia(MOBILE_VIEW_QUERY) : null;
     let isMobileView = Boolean(mobileViewMedia && mobileViewMedia.matches);
     const appUser = accessContext.user || null;
-    const homeView = document.getElementById('home-view');
-    const editorView = document.getElementById('editor-view');
-    const rundownView = document.getElementById('rundown-view');
-    const rundownPrintRoot = document.getElementById('rundown-print-root');
-    const projectsGrid = document.getElementById('projects-grid');
-    const projectSortSelect = document.getElementById('project-sort');
-    const projectSearchInput = document.getElementById('project-search');
-    const projectCardTemplate = document.getElementById('project-card-template');
 
-    const storyboardGrid = document.getElementById('storyboard-grid');
-    const addShotBtn = document.getElementById('add-shot-btn');
-    const template = document.getElementById('shot-template');
-    const addDropdownToggle = document.getElementById('add-dropdown-toggle');
-    const addDropdownMenu = document.getElementById('add-dropdown-menu');
-    const exportPdfBtn = document.getElementById('export-pdf-btn');
-    const exportDropdownToggle = document.getElementById('export-dropdown-toggle');
-    const exportDropdownMenu = document.getElementById('export-dropdown-menu');
-    const openRundownBtn = document.getElementById('open-rundown-btn');
-    const multiSelectToggleBtn = document.getElementById('multi-select-toggle-btn');
-    const backToHomeBtn = document.getElementById('back-to-home-btn');
-    const undoBtn = document.getElementById('undo-btn');
-    const redoBtn = document.getElementById('redo-btn');
-    const aspectRatioSelect = document.getElementById('aspect-ratio-select');
-    const projectAccessBadge = document.getElementById('project-access-badge');
-    const projectTotalDuration = document.getElementById('project-total-duration');
-    const manageSharingBtn = document.getElementById('manage-sharing-btn');
-    const editLockBanner = document.getElementById('edit-lock-banner');
-    const mobileProjectBar = document.querySelector('.mobile-project-bar');
-    const mobileBackToHomeBtn = document.getElementById('mobile-back-to-home-btn');
-    const mobileProjectTitle = document.getElementById('mobile-project-title');
-    const mobileSceneJumpBtn = document.getElementById('mobile-scene-jump-btn');
-    const mobileTotalDuration = document.getElementById('mobile-total-duration');
-    const mobileOpenRundownBtn = document.getElementById('mobile-open-rundown-btn');
-    const homeHeader = document.querySelector('.home-header');
-    const mobileHomeSearchBtn = document.getElementById('mobile-home-search-btn');
-    const mobileHomeSearchCancelBtn = document.getElementById('mobile-home-search-cancel-btn');
-    const appContainer = document.querySelector('.app-container');
-    const projectHeader = document.querySelector('.project-header');
-    const headerTextInputs = projectHeader ? projectHeader.querySelectorAll('.flex-1 .header-input') : [];
-    const projectInput = headerTextInputs[0] || null;
-    const sceneInput = headerTextInputs[1] || null;
-    if (sceneInput) {
-        sceneInput.readOnly = true;
-        sceneInput.placeholder = '自动关联当前场标题';
-        sceneInput.setAttribute('aria-label', '当前场标题（自动）');
-    }
-
-    const printPages = document.createElement('div');
-    printPages.id = 'print-pages';
-    printPages.className = 'print-pages';
-    document.body.appendChild(printPages);
-
-    const multiSelectPanel = document.createElement('div');
-    multiSelectPanel.className = 'multi-select-float-panel';
-    multiSelectPanel.setAttribute('aria-hidden', 'true');
-    const multiSelectGroupBtn = document.createElement('button');
-    multiSelectGroupBtn.type = 'button';
-    multiSelectGroupBtn.className = 'multi-select-action-btn group';
-    multiSelectGroupBtn.textContent = '编组';
-    const multiSelectUngroupBtn = document.createElement('button');
-    multiSelectUngroupBtn.type = 'button';
-    multiSelectUngroupBtn.className = 'multi-select-action-btn';
-    multiSelectUngroupBtn.textContent = '取消编组';
-    const multiSelectGroupDivider = document.createElement('div');
-    multiSelectGroupDivider.className = 'multi-select-divider';
-    const multiSelectDeleteBtn = document.createElement('button');
-    multiSelectDeleteBtn.type = 'button';
-    multiSelectDeleteBtn.className = 'multi-select-action-btn danger';
-    multiSelectDeleteBtn.textContent = '批量删除所选镜头';
-    const multiSelectDivider = document.createElement('div');
-    multiSelectDivider.className = 'multi-select-divider';
-    const multiSelectMoveTitle = document.createElement('div');
-    multiSelectMoveTitle.className = 'multi-select-move-title';
-    multiSelectMoveTitle.textContent = '批量移动到其他场';
-    const multiSelectMoveList = document.createElement('div');
-    multiSelectMoveList.className = 'multi-select-move-list';
-    multiSelectPanel.appendChild(multiSelectGroupBtn);
-    multiSelectPanel.appendChild(multiSelectUngroupBtn);
-    multiSelectPanel.appendChild(multiSelectGroupDivider);
-    multiSelectPanel.appendChild(multiSelectDeleteBtn);
-    multiSelectPanel.appendChild(multiSelectDivider);
-    multiSelectPanel.appendChild(multiSelectMoveTitle);
-    multiSelectPanel.appendChild(multiSelectMoveList);
-    document.body.appendChild(multiSelectPanel);
-    const textColorPalette = document.createElement('div');
-    textColorPalette.className = 'text-color-floating-palette';
-    textColorPalette.setAttribute('aria-hidden', 'true');
-    document.body.appendChild(textColorPalette);
-    const clipboardToast = document.createElement('div');
-    clipboardToast.className = 'clipboard-toast';
-    clipboardToast.setAttribute('aria-live', 'polite');
-    clipboardToast.setAttribute('aria-atomic', 'true');
-    document.body.appendChild(clipboardToast);
-
-    // —— 全屏大图灯箱（分镜页与 Rundown 页共用，只读/手机端点击图片触发） ——
-    const shotLightbox = document.createElement('div');
-    shotLightbox.id = 'shot-lightbox';
-    shotLightbox.className = 'shot-lightbox';
-    shotLightbox.setAttribute('aria-hidden', 'true');
-    shotLightbox.innerHTML = `
-        <div class="shot-lightbox-topbar">
-            <span class="shot-lightbox-shot-label"></span>
-            <span class="shot-lightbox-counter"></span>
-            <button type="button" class="shot-lightbox-close" aria-label="关闭大图">&times;</button>
-        </div>
-        <div class="shot-lightbox-stage">
-            <button type="button" class="shot-lightbox-nav prev" aria-label="上一张">&lsaquo;</button>
-            <img class="shot-lightbox-image" src="" alt="参考图大图">
-            <button type="button" class="shot-lightbox-nav next" aria-label="下一张">&rsaquo;</button>
-        </div>
-        <div class="shot-lightbox-infobar">
-            <div class="shot-lightbox-tags"></div>
-            <div class="shot-lightbox-text"></div>
-            <div class="shot-lightbox-text is-note"></div>
-        </div>
-    `;
-    document.body.appendChild(shotLightbox);
-    const lightboxLabel = shotLightbox.querySelector('.shot-lightbox-shot-label');
-    const lightboxCounter = shotLightbox.querySelector('.shot-lightbox-counter');
-    const lightboxImage = shotLightbox.querySelector('.shot-lightbox-image');
-    const lightboxTags = shotLightbox.querySelector('.shot-lightbox-tags');
-    const lightboxText = shotLightbox.querySelector('.shot-lightbox-text');
-    const lightboxNote = shotLightbox.querySelector('.shot-lightbox-text.is-note');
-    const lightboxPrevBtn = shotLightbox.querySelector('.shot-lightbox-nav.prev');
-    const lightboxNextBtn = shotLightbox.querySelector('.shot-lightbox-nav.next');
-    let lightboxItems = [];
-    let lightboxIndex = 0;
-
-    // —— 场次快速跳转底部抽屉（仅手机端） ——
-    const sceneSheetBackdrop = document.createElement('div');
-    sceneSheetBackdrop.id = 'mobile-scene-sheet';
-    sceneSheetBackdrop.className = 'mobile-scene-sheet-backdrop';
+    const [
+        homeView, editorView, rundownView, rundownPrintRoot, projectsGrid, projectSortSelect,
+        projectSearchInput, projectCardTemplate, storyboardGrid, addShotBtn, template,
+        addDropdownToggle, addDropdownMenu, exportPdfBtn, exportDropdownToggle, exportDropdownMenu,
+        openRundownBtn, multiSelectToggleBtn, backToHomeBtn, undoBtn, redoBtn, aspectRatioSelect,
+        projectAccessBadge, projectTotalDuration, manageSharingBtn, editLockBanner,
+        mobileBackToHomeBtn, mobileProjectTitle, mobileSceneJumpBtn, mobileTotalDuration,
+        mobileOpenRundownBtn, mobileHomeSearchBtn, mobileHomeSearchCancelBtn
+    ] = [
+        'home-view', 'editor-view', 'rundown-view', 'rundown-print-root', 'projects-grid', 'project-sort',
+        'project-search', 'project-card-template', 'storyboard-grid', 'add-shot-btn', 'shot-template',
+        'add-dropdown-toggle', 'add-dropdown-menu', 'export-pdf-btn', 'export-dropdown-toggle', 'export-dropdown-menu',
+        'open-rundown-btn', 'multi-select-toggle-btn', 'back-to-home-btn', 'undo-btn', 'redo-btn', 'aspect-ratio-select',
+        'project-access-badge', 'project-total-duration', 'manage-sharing-btn', 'edit-lock-banner',
+        'mobile-back-to-home-btn', 'mobile-project-title', 'mobile-scene-jump-btn', 'mobile-total-duration',
+        'mobile-open-rundown-btn', 'mobile-home-search-btn', 'mobile-home-search-cancel-btn'
+    ].map($);
+    const qDom = (sel) => document.querySelector(sel);
+    const mobileProjectBar = qDom('.mobile-project-bar'), homeHeader = qDom('.home-header'), appContainer = qDom('.app-container'), projectHeader = qDom('.project-header');
+    const [projectInput = null, sceneInput = null] = projectHeader ? projectHeader.querySelectorAll('.flex-1 .header-input') : [];
+    if (sceneInput) { sceneInput.readOnly = true; sceneInput.placeholder = '自动关联当前场标题'; sceneInput.setAttribute('aria-label', '当前场标题（自动）'); }
+    const printPages = el('div', 'print-pages', '', { id: 'print-pages' });
+    const multiSelectPanel = el('div', 'multi-select-float-panel', '', { 'aria-hidden': 'true' });
+    const multiSelectGroupBtn = el('button', 'multi-select-action-btn group', '编组', { type: 'button' });
+    const multiSelectUngroupBtn = el('button', 'multi-select-action-btn', '取消编组', { type: 'button' });
+    const multiSelectDeleteBtn = el('button', 'multi-select-action-btn danger', '批量删除所选镜头', { type: 'button' });
+    const multiSelectMoveList = el('div', 'multi-select-move-list');
+    multiSelectPanel.append(multiSelectGroupBtn, multiSelectUngroupBtn, el('div', 'multi-select-divider'), multiSelectDeleteBtn, el('div', 'multi-select-divider'), el('div', 'multi-select-move-title', '批量移动到其他场'), multiSelectMoveList);
+    const textColorPalette = el('div', 'text-color-floating-palette', '', { 'aria-hidden': 'true' });
+    const clipboardToast = el('div', 'clipboard-toast', '', { 'aria-live': 'polite', 'aria-atomic': 'true' });
+    const shotLightbox = el('div', 'shot-lightbox', '', { id: 'shot-lightbox', 'aria-hidden': 'true' });
+    shotLightbox.innerHTML = `<div class="shot-lightbox-topbar"><span class="shot-lightbox-shot-label"></span><span class="shot-lightbox-counter"></span><button type="button" class="shot-lightbox-close" aria-label="关闭大图">&times;</button></div><div class="shot-lightbox-stage"><button type="button" class="shot-lightbox-nav prev" aria-label="上一张">&lsaquo;</button><img class="shot-lightbox-image" src="" alt="参考图大图"><button type="button" class="shot-lightbox-nav next" aria-label="下一张">&rsaquo;</button></div><div class="shot-lightbox-infobar"><div class="shot-lightbox-tags"></div><div class="shot-lightbox-text"></div><div class="shot-lightbox-text is-note"></div></div>`;
+    const [lightboxLabel, lightboxCounter, lightboxImage, lightboxTags, lightboxText, lightboxNote, lightboxPrevBtn, lightboxNextBtn] = [
+        '.shot-lightbox-shot-label', '.shot-lightbox-counter', '.shot-lightbox-image', '.shot-lightbox-tags',
+        '.shot-lightbox-text', '.shot-lightbox-text.is-note', '.shot-lightbox-nav.prev', '.shot-lightbox-nav.next'
+    ].map((sel) => shotLightbox.querySelector(sel));
+    let lightboxItems = [], lightboxIndex = 0;
+    const sceneSheetBackdrop = el('div', 'mobile-scene-sheet-backdrop', '', { id: 'mobile-scene-sheet' });
     sceneSheetBackdrop.hidden = true;
-    sceneSheetBackdrop.innerHTML = `
-        <div class="mobile-scene-sheet" role="dialog" aria-modal="true" aria-label="场次快速跳转">
-            <div class="mobile-scene-sheet-header">
-                <h2>跳转到场次</h2>
-                <button type="button" class="mobile-scene-sheet-close" aria-label="关闭">&times;</button>
-            </div>
-            <div class="mobile-scene-sheet-list"></div>
-        </div>
-    `;
-    document.body.appendChild(sceneSheetBackdrop);
+    sceneSheetBackdrop.innerHTML = `<div class="mobile-scene-sheet" role="dialog" aria-modal="true" aria-label="场次快速跳转"><div class="mobile-scene-sheet-header"><h2>跳转到场次</h2><button type="button" class="mobile-scene-sheet-close" aria-label="关闭">&times;</button></div><div class="mobile-scene-sheet-list"></div></div>`;
     const sceneSheetList = sceneSheetBackdrop.querySelector('.mobile-scene-sheet-list');
+    document.body.append(printPages, multiSelectPanel, textColorPalette, clipboardToast, shotLightbox, sceneSheetBackdrop);
 
-    let projectsCache = [];
-    let currentProjectId = null;
-    let currentProject = null;
-    let currentRundown = { version: 1, days: [] };
-    let currentProjectVersion = null;
-    let currentCapabilities = {};
-    let editLeaseToken = '';
-    let editLockHeartbeatTimer = null;
-    let editLockHeartbeatPromise = null;
-    let projectPresenceHeartbeatTimer = null;
-    let projectPresenceHeartbeatPromise = null;
-    let adminPresenceRefreshPromise = null;
-    let editorReadOnly = true;
-    let saveConflictActive = false;
-    let shotCount = 0;
-    let isPrintLayoutReady = false;
-    let activePrintBlobRevoker = null;
-    let isPreparingPrint = false;
-    let collabPausedForPrint = false;
-    let hoveredImageUploadContext = null;
-    let isRestoringState = false;
-    let saveTimer = null;
-    let hasUnsavedChanges = false;
-    let pendingSavePromise = null;
-    let saveStatusState = 'saved';
-    let saveStatusElement = null;
-    let takeoverNoticeShown = false;
-    let searchTimer = null;
-    const PRELOAD_HOME_CLASS = 'preload-view-home';
-    const PRELOAD_EDITOR_CLASS = 'preload-view-editor';
+    const PRELOAD_HOME_CLASS = 'preload-view-home', PRELOAD_EDITOR_CLASS = 'preload-view-editor';
     const DEFAULT_NEW_PROJECT_SHOT_COUNT = 5;
-    const EDIT_LOCK_HEARTBEAT_MS = 3000;
     const PROJECT_PRESENCE_ID = typeof globalThis.crypto?.randomUUID === 'function'
         ? globalThis.crypto.randomUUID()
         : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-presence`;
     const ADMIN_PROJECT_GROUPS_KEY = 'storyboard:admin-project-groups-collapsed';
     const PINNED_PROJECTS_KEY = `storyboard:pinned-project-ids:${appUser?.id || 'anonymous'}`;
     const PRESET_SCENE_COLOR_ROWS = buildPresetSceneColorRows();
-    let pinnedProjectIds = loadPinnedProjectIds();
-    let sceneDividerTriggerEl = null;
-    let draggingSceneContext = null;
-    let pendingHeaderSyncRaf = null;
-    let pendingSceneHeaderSyncRaf = null;
-    let pendingShotGroupFrameRaf = null;
-    let pendingCardInsertRaf = null;
-    let cardInsertLayer = null;
-    let storyboardSortable = null;
-    let isMultiSelectMode = false;
-    let hoveredShotUnitId = '';
-    let selectedShotCards = new Set();
-    let lastMultiSelectPointer = null;
-    let previousDocumentTitleBeforePrint = null;
-    let activeTextColorRange = null;
-    let activeTextColorField = null;
-    let lastTextColorPointer = null;
-    let clipboardToastHideTimer = null;
     const IS_APPLE_PLATFORM = /mac|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent || '');
     const UNDO_SHORTCUT_LABEL = IS_APPLE_PLATFORM ? '⌘Z' : 'Ctrl+Z';
     const REDO_SHORTCUT_LABEL = IS_APPLE_PLATFORM ? '⇧⌘Z' : 'Ctrl+Shift+Z';
     const imageRecoveryCache = createImageRecoveryCache();
-    const knownServerImageIds = new Set();
-    const pendingImageCachePromises = new Set();
-    const pendingDeletionTasks = new Set();
-    let historyInputTimer = null;
-    let pendingHistoryInputMeta = null;
-    let editorCardKeySequence = 0;
+    const knownServerImageIds = new Set(), pendingImageCachePromises = new Set(), pendingDeletionTasks = new Set();
+
+    let projectsCache = [], currentProjectId = null, currentProject = null, currentRundown = { version: 1, days: [] }, currentProjectVersion = null, currentCapabilities = {};
+    let projectPresenceHeartbeatTimer = null, projectPresenceHeartbeatPromise = null, adminPresenceRefreshPromise = null;
+    let editorReadOnly = true, saveConflictActive = false, shotCount = 0, isPrintLayoutReady = false, activePrintBlobRevoker = null, isPreparingPrint = false, collabPausedForPrint = false;
+    let hoveredImageUploadContext = null, isRestoringState = false, saveTimer = null, hasUnsavedChanges = false, pendingSavePromise = null;
+    let saveStatusState = 'saved', saveStatusElement = null, searchTimer = null;
+    let pinnedProjectIds = loadPinnedProjectIds(), sceneDividerTriggerEl = null, draggingSceneContext = null;
+    let pendingHeaderSyncRaf = null, pendingSceneHeaderSyncRaf = null, pendingShotGroupFrameRaf = null, pendingCardInsertRaf = null, cardInsertLayer = null, storyboardSortable = null;
+    let isMultiSelectMode = false, hoveredShotUnitId = '', selectedShotCards = new Set(), lastMultiSelectPointer = null, previousDocumentTitleBeforePrint = null;
+    let activeTextColorRange = null, activeTextColorField = null, lastTextColorPointer = null, clipboardToastHideTimer = null;
+    let historyInputTimer = null, pendingHistoryInputMeta = null, editorCardKeySequence = 0;
 
     // —— 多人协同编辑状态（阶段二） ——
-    let collabClient = null;
-    let collabConnectionState = 'idle';
-    let lastSyncedSnapshot = null;
-    let activeCollaborators = [];
-    let currentProjectItemLocks = [];
-    let remoteItemLocks = new Map();
-    let offlineDraftPending = false;
-    let activeLockItemKey = '';
-    let focusReleaseTimer = null;
-    let metaReleaseTimer = null;
-    let orderLockHeld = false;
-    let rundownLockHeld = false;
-    let lockBlockedItemKeys = new Set();
+    let collabClient = null, collabConnectionState = 'idle', lastSyncedSnapshot = null, activeCollaborators = [];
+    let currentProjectItemLocks = [], remoteItemLocks = new Map(), offlineDraftPending = false, activeLockItemKey = '';
+    let metaReleaseTimer = null, orderLockHeld = false, rundownLockHeld = false, lockBlockedItemKeys = new Set();
 
-    const projectHistory = createProjectHistory({
-        maxDepth: 50,
-        mergeWindowMs: 650,
-        onChange: () => updateHistoryButtons()
-    });
-
+    const projectHistory = createProjectHistory({ maxDepth: 50, mergeWindowMs: 650, onChange: () => updateHistoryButtons() });
     const rundownController = createRundownController({
         view: rundownView,
         printRoot: rundownPrintRoot,
@@ -343,87 +146,50 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
 
     function loadCollapsedAdminGroups() {
-        try {
-            const value = JSON.parse(localStorage.getItem(ADMIN_PROJECT_GROUPS_KEY) || '{}');
-            return value && typeof value === 'object' ? value : {};
-        } catch {
-            return {};
-        }
+        try { const v = JSON.parse(localStorage.getItem(ADMIN_PROJECT_GROUPS_KEY) || '{}'); return v && typeof v === 'object' ? v : {}; }
+        catch { return {}; }
     }
+    const saveCollapsedAdminGroups = (groups) => { try { localStorage.setItem(ADMIN_PROJECT_GROUPS_KEY, JSON.stringify(groups)); } catch {} };
 
-    function saveCollapsedAdminGroups(groups) {
-        try { localStorage.setItem(ADMIN_PROJECT_GROUPS_KEY, JSON.stringify(groups)); } catch {}
-    }
-
-    // 根据左侧空白区能否容纳完整单行内容，动态切换胶囊模式，确保状态文字永不换行。
     function syncEditLockCompactMode() {
         if (!editLockBanner) return;
-        if (editLockBanner.classList.contains('hidden')) {
-            editLockBanner.classList.remove('is-compact-pill');
-            return;
-        }
-        if (editLockBanner.dataset.tone === 'conflict') {
-            editLockBanner.classList.remove('is-compact-pill');
-            return;
-        }
-        const rootStyles = getComputedStyle(document.documentElement);
-        const desktopContentWidth = parseFloat(rootStyles.getPropertyValue('--desktop-content-width')) || 1505;
-        const availableWidth = Math.floor((window.innerWidth - desktopContentWidth) / 2 - 28);
-        if (availableWidth <= 0) {
-            editLockBanner.classList.add('is-compact-pill');
-            return;
-        }
-        const main = editLockBanner.querySelector('.edit-lock-main');
-        if (!main) {
-            editLockBanner.classList.remove('is-compact-pill');
-            return;
-        }
-        // 同步无闪烁测量：临时恢复完整单行布局，按自然宽度展开。
+        if (editLockBanner.classList.contains('hidden') || editLockBanner.dataset.tone === 'conflict') return editLockBanner.classList.remove('is-compact-pill');
+        const desktopW = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--desktop-content-width')) || 1505;
+        const availableWidth = Math.floor((window.innerWidth - desktopW) / 2 - 28), main = editLockBanner.querySelector('.edit-lock-main');
+        if (availableWidth <= 0) return editLockBanner.classList.add('is-compact-pill');
+        if (!main) return editLockBanner.classList.remove('is-compact-pill');
         editLockBanner.classList.remove('is-compact-pill');
         editLockBanner.classList.add('is-measuring');
         const cs = getComputedStyle(editLockBanner);
-        const horizontalChrome = Math.ceil(
-            parseFloat(cs.paddingLeft) +
-            parseFloat(cs.paddingRight) +
-            parseFloat(cs.borderLeftWidth) +
-            parseFloat(cs.borderRightWidth)
-        );
-        const requiredWidth = main.scrollWidth + horizontalChrome;
+        const chrome = Math.ceil(parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight) + parseFloat(cs.borderLeftWidth) + parseFloat(cs.borderRightWidth));
+        const requiredWidth = main.scrollWidth + chrome;
         editLockBanner.classList.remove('is-measuring');
-        const shouldCompact = requiredWidth > Math.min(420, availableWidth);
-        editLockBanner.classList.toggle('is-compact-pill', shouldCompact);
+        editLockBanner.classList.toggle('is-compact-pill', requiredWidth > Math.min(420, availableWidth));
     }
 
     let pendingEditLockCompactRaf = 0;
     window.addEventListener('resize', () => {
         if (pendingEditLockCompactRaf) return;
-        pendingEditLockCompactRaf = requestAnimationFrame(() => {
-            pendingEditLockCompactRaf = 0;
-            syncEditLockCompactMode();
-        });
+        pendingEditLockCompactRaf = requestAnimationFrame(() => { pendingEditLockCompactRaf = 0; syncEditLockCompactMode(); });
     });
 
     function renderSaveStatus() {
         if (!saveStatusElement) return;
-        const displayState = saveStatusState === 'error'
-            ? 'error'
-            : (saveStatusState === 'saved' ? 'saved' : 'saving');
-        const labels = {
-            saved: '已保存',
-            saving: '保存中…',
-            error: '保存失败'
-        };
+        const displayState = saveStatusState === 'error' ? 'error' : (saveStatusState === 'saved' ? 'saved' : 'saving');
+        const labels = { saved: '已保存', saving: '保存中…', error: '保存失败' };
         saveStatusElement.dataset.state = displayState;
         saveStatusElement.querySelector('.save-status-label').textContent = labels[displayState];
         saveStatusElement.classList.remove('hidden');
         if (editLockBanner?.dataset.tone === 'editing') editLockBanner.dataset.saveState = displayState;
         syncEditLockCompactMode();
     }
+    const setSaveStatusState = (state) => { saveStatusState = state; renderSaveStatus(); rundownController.setSaveState(state); };
 
-    function setSaveStatusState(state) {
-        saveStatusState = state;
-        renderSaveStatus();
-        rundownController.setSaveState(state);
+    function createBannerStatusBadge(state, labelText) {
+        const status = el('span', 'save-status-indicator', '', { role: 'status', 'aria-live': 'polite' });
+        if (state) status.dataset.state = state;
+        status.append(el('span', 'save-status-dot', '', { 'aria-hidden': 'true' }), el('span', 'save-status-label', labelText));
+        return status;
     }
 
     function setLockBanner(message = '', options = {}) {
@@ -432,145 +198,48 @@ document.addEventListener('DOMContentLoaded', async () => {
         editLockBanner.classList.remove('is-multi-collab');
         saveStatusElement = null;
         const hasContent = Boolean(message || options.stateText);
-        editLockBanner.classList.toggle('hidden', !hasContent);
-        editLockBanner.classList.toggle('has-save-status', Boolean(hasContent && options.showSaveStatus));
-        editLockBanner.classList.toggle('has-readonly-status', Boolean(hasContent && options.showReadonlyStatus));
-        const hasActions = Boolean(hasContent && (options.force || options.reload || options.saveCopy));
-        editLockBanner.classList.toggle('has-actions', hasActions);
-        editLockBanner.classList.toggle('has-editor', Boolean(hasContent && options.editor));
+        [['hidden', !hasContent], ['has-save-status', hasContent && options.showSaveStatus], ['has-readonly-status', hasContent && options.showReadonlyStatus],
+            ['has-actions', hasContent && options.reload], ['has-editor', hasContent && options.editor]]
+            .forEach(([cls, flag]) => editLockBanner.classList.toggle(cls, Boolean(flag)));
         if (!hasContent) {
             delete editLockBanner.dataset.tone;
             delete editLockBanner.dataset.saveState;
             editLockBanner.removeAttribute('title');
-            syncEditLockCompactMode();
-            return;
+            return syncEditLockCompactMode();
         }
-        let tone = 'readonly';
-        if (options.tone) {
-            tone = options.tone;
-        } else if (options.reload || options.saveCopy) {
-            tone = 'conflict';
-        } else if (options.force) {
-            tone = 'locked';
-        } else if (options.showSaveStatus) {
-            tone = 'editing';
-        }
+        const tone = options.tone || (options.reload ? 'conflict' : (options.showSaveStatus ? 'editing' : 'readonly'));
         editLockBanner.dataset.tone = tone;
-
-        const main = document.createElement('div');
-        main.className = 'edit-lock-main';
-        if (options.editor) {
-            main.appendChild(createAvatarElement({
-                name: options.editor.name || '',
-                username: options.editor.username || '',
-                avatarUrl: options.editor.avatarUrl || '',
-                className: 'edit-lock-avatar'
-            }));
-        }
-        const text = document.createElement('span');
-        text.className = 'edit-lock-message';
+        const main = el('div', 'edit-lock-main');
+        if (options.editor) main.appendChild(createAvatarElement({ name: options.editor.name || '', username: options.editor.username || '', avatarUrl: options.editor.avatarUrl || '', className: 'edit-lock-avatar' }));
+        const text = el('span', 'edit-lock-message');
         if (options.stateText) {
-            if (options.editor?.name) {
-                const nameSpan = document.createElement('span');
-                nameSpan.className = 'edit-lock-name';
-                nameSpan.textContent = options.editor.name;
-                text.appendChild(nameSpan);
-            }
-            const stateSpan = document.createElement('span');
-            stateSpan.className = 'edit-lock-state';
-            stateSpan.textContent = options.stateText;
-            text.appendChild(stateSpan);
-            if (options.detailText) {
-                const detailSpan = document.createElement('span');
-                detailSpan.className = 'edit-lock-detail';
-                detailSpan.textContent = options.detailText;
-                text.appendChild(detailSpan);
-            }
-        } else {
-            text.textContent = message;
-        }
+            if (options.editor?.name) text.appendChild(el('span', 'edit-lock-name', options.editor.name));
+            text.appendChild(el('span', 'edit-lock-state', options.stateText));
+            if (options.detailText) text.appendChild(el('span', 'edit-lock-detail', options.detailText));
+        } else text.textContent = message;
         main.appendChild(text);
-        if (options.showSaveStatus) {
-            const status = document.createElement('span');
-            status.className = 'save-status-indicator';
-            status.setAttribute('role', 'status');
-            status.setAttribute('aria-live', 'polite');
-            const dot = document.createElement('span');
-            dot.className = 'save-status-dot';
-            dot.setAttribute('aria-hidden', 'true');
-            const label = document.createElement('span');
-            label.className = 'save-status-label';
-            label.textContent = '已保存';
-            status.append(dot, label);
-            saveStatusElement = status;
-            main.appendChild(status);
-            renderSaveStatus();
-        } else if (options.showReadonlyStatus) {
-            const status = document.createElement('span');
-            status.className = 'save-status-indicator';
-            status.dataset.state = 'readonly';
-            status.setAttribute('role', 'status');
-            status.setAttribute('aria-live', 'polite');
-            const dot = document.createElement('span');
-            dot.className = 'save-status-dot';
-            dot.setAttribute('aria-hidden', 'true');
-            const label = document.createElement('span');
-            label.className = 'save-status-label';
-            label.textContent = '只读';
-            status.append(dot, label);
-            main.appendChild(status);
-        }
+        if (options.showSaveStatus) { main.appendChild(createSaveStatusIndicator()); renderSaveStatus(); }
+        else if (options.showReadonlyStatus) main.appendChild(createBannerStatusBadge('readonly', '只读'));
         editLockBanner.appendChild(main);
-
-        const actions = hasActions ? document.createElement('div') : null;
-        if (actions) actions.className = 'edit-lock-actions';
-        if (options.force) {
-            const button = document.createElement('button');
-            button.type = 'button';
-            button.className = 'secondary-btn compact-btn';
-            button.textContent = '强制接管';
-            button.addEventListener('click', () => acquireCurrentProjectLock(true));
-            (actions || editLockBanner).appendChild(button);
-        }
         if (options.reload) {
-            const button = document.createElement('button');
-            button.type = 'button';
-            button.className = 'secondary-btn compact-btn';
-            button.textContent = '重新载入服务器版本';
-            button.addEventListener('click', () => openProject(currentProjectId, { flushSave: false, replaceHistory: true }));
-            (actions || editLockBanner).appendChild(button);
+            const reloadBtn = el('button', 'secondary-btn compact-btn', '重新载入服务器版本', { type: 'button' });
+            reloadBtn.addEventListener('click', () => openProject(currentProjectId, { flushSave: false, replaceHistory: true }));
+            const actions = el('div', 'edit-lock-actions');
+            actions.appendChild(reloadBtn);
+            editLockBanner.appendChild(actions);
         }
-        if (options.saveCopy) {
-            const button = document.createElement('button');
-            button.type = 'button';
-            button.className = 'secondary-btn compact-btn';
-            button.textContent = '将本地内容另存为副本';
-            button.addEventListener('click', saveLocalStateAsCopy);
-            (actions || editLockBanner).appendChild(button);
-        }
-        if (actions) editLockBanner.appendChild(actions);
         let collabPopover = null;
         if (options.editor && tone !== 'conflict') {
             collabPopover = createCollabPopover([{
                 userId: options.showSaveStatus ? accessContext?.user?.id : null,
-                displayName: options.editor.name,
-                username: options.editor.username,
-                avatarUrl: options.editor.avatarUrl,
-                canEdit: !options.showReadonlyStatus
+                displayName: options.editor.name, username: options.editor.username, avatarUrl: options.editor.avatarUrl, canEdit: !options.showReadonlyStatus
             }]);
             editLockBanner.appendChild(collabPopover);
         }
-        if (collabPopover) {
-            editLockBanner.removeAttribute('title');
-        } else {
-            const titleParts = [];
-            if (options.stateText) {
-                if (options.editor?.name) titleParts.push(options.editor.name);
-                titleParts.push(options.stateText);
-                if (options.detailText) titleParts.push(options.detailText);
-                if (options.showReadonlyStatus) titleParts.push('（只读）');
-            }
-            editLockBanner.title = titleParts.length ? titleParts.join('') : message;
+        if (collabPopover) editLockBanner.removeAttribute('title');
+        else {
+            const parts = options.stateText ? [options.editor?.name, options.stateText, options.detailText, options.showReadonlyStatus ? '（只读）' : ''].filter(Boolean) : [];
+            editLockBanner.title = parts.length ? parts.join('') : message;
         }
         if (tone === 'editing') editLockBanner.dataset.saveState = saveStatusState;
         syncEditLockCompactMode();
@@ -578,107 +247,42 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     window.addEventListener('storyboard-avatar-updated', (event) => {
         const user = accessContext?.user;
-        if (!user) return;
-        const detail = event.detail || {};
-        if (Number(detail.userId) !== Number(user.id)) return;
-        user.avatarUrl = detail.avatarUrl || '';
-        if (editLockBanner
-            && !editLockBanner.classList.contains('hidden')
-            && editLockBanner.dataset.tone === 'editing') {
-            const selfName = user.displayName || user.username || '';
+        if (!user || Number(event.detail?.userId) !== Number(user.id)) return;
+        user.avatarUrl = event.detail?.avatarUrl || '';
+        if (editLockBanner && !editLockBanner.classList.contains('hidden') && editLockBanner.dataset.tone === 'editing') {
             setLockBanner('', {
                 showSaveStatus: true,
-                editor: { name: selfName, username: user.username || '', avatarUrl: user.avatarUrl || '' },
+                editor: { name: user.displayName || user.username || '', username: user.username || '', avatarUrl: user.avatarUrl },
                 stateText: '正在编辑'
             });
         }
     });
 
-    function showTakeoverNotice(error) {
-        if (error?.code !== 'edit_lock_lost') return '';
-        const holder = error.details?.displayName || error.details?.username;
-        if (!holder) return '';
-        const holderLabel = error.details?.isMine ? `${holder}（另一个标签页）` : holder;
-        if (!takeoverNoticeShown) {
-            takeoverNoticeShown = true;
-            const backdrop = document.createElement('div');
-            backdrop.className = 'takeover-alert-backdrop';
-            const dialog = document.createElement('section');
-            dialog.className = 'takeover-alert-dialog';
-            dialog.setAttribute('role', 'alertdialog');
-            dialog.setAttribute('aria-modal', 'true');
-            dialog.setAttribute('aria-labelledby', 'takeover-alert-title');
-
-            const icon = document.createElement('div');
-            icon.className = 'takeover-alert-icon';
-            icon.setAttribute('aria-hidden', 'true');
-            icon.textContent = '!';
-            const title = document.createElement('h2');
-            title.id = 'takeover-alert-title';
-            title.textContent = '编辑已被接管';
-            const message = document.createElement('p');
-            message.className = 'takeover-alert-message';
-            message.textContent = `项目编辑权已被“${holderLabel}”接管。`;
-            const detail = document.createElement('p');
-            detail.className = 'takeover-alert-detail';
-            detail.textContent = hasUnsavedChanges
-                ? '当前页面已切换为只读，本地仍有尚未保存的修改。请另存为副本，或确认后重新载入服务器版本。'
-                : '当前页面已切换为只读，后续修改不会自动保存。';
-            const actions = document.createElement('div');
-            actions.className = 'takeover-alert-actions';
-            const acknowledge = document.createElement('button');
-            acknowledge.type = 'button';
-            acknowledge.className = 'primary-btn';
-            acknowledge.textContent = '知道了';
-            acknowledge.addEventListener('click', () => backdrop.remove());
-            if (hasUnsavedChanges && currentCapabilities.canDuplicate) {
-                const saveCopy = document.createElement('button');
-                saveCopy.type = 'button';
-                saveCopy.className = 'secondary-btn';
-                saveCopy.textContent = '将本地内容另存为副本';
-                saveCopy.addEventListener('click', () => {
-                    backdrop.remove();
-                    saveLocalStateAsCopy();
-                });
-                actions.appendChild(saveCopy);
-            }
-            actions.appendChild(acknowledge);
-            dialog.append(icon, title, message, detail, actions);
-            backdrop.appendChild(dialog);
-            document.body.appendChild(backdrop);
-            window.setTimeout(() => acknowledge.focus(), 0);
-        }
-        return holderLabel;
-    }
-
     function applyEditorAccess() {
-        // 手机查看模式强制只读：不依赖锁状态，不弹键盘、不触发上传
-        // 桌面端：有编辑权限即可编辑，不再依赖整本 editLeaseToken（改为单卡占位锁）
+        // 手机查看模式强制只读；桌面端有编辑权限即可编辑，走单卡占位锁
         const canEdit = Boolean(!isMobileView && currentCapabilities.canEdit && !isShareMode && !saveConflictActive);
         editorReadOnly = !canEdit;
-        if (editorReadOnly && isMultiSelectMode) {
-            setMultiSelectMode(false);
-        }
+        if (editorReadOnly && isMultiSelectMode) setMultiSelectMode(false);
         editorView.classList.toggle('is-readonly', editorReadOnly);
         rundownController.setReadOnly(editorReadOnly);
         if (projectInput) projectInput.readOnly = editorReadOnly;
         if (aspectRatioSelect) aspectRatioSelect.disabled = editorReadOnly;
-        [addShotBtn, addDropdownToggle, multiSelectToggleBtn].forEach((button) => { if (button) button.disabled = editorReadOnly; });
+        [addShotBtn, addDropdownToggle, multiSelectToggleBtn].forEach((b) => { if (b) b.disabled = editorReadOnly; });
         storyboardGrid.querySelectorAll('.rich-text-input, .scene-divider-label-text').forEach((field) => {
             field.setAttribute('contenteditable', canEdit ? 'true' : 'false');
             field.setAttribute('aria-readonly', editorReadOnly ? 'true' : 'false');
         });
-        storyboardGrid.querySelectorAll('input, button, select').forEach((control) => { control.disabled = editorReadOnly; });
+        for (const control of storyboardGrid.querySelectorAll('input, button, select')) {
+            if (control.classList.contains('scene-divider-toggle-btn')) { control.disabled = false; continue; }
+            control.disabled = editorReadOnly;
+        }
         if (storyboardSortable) storyboardSortable.option('disabled', editorReadOnly || isMultiSelectMode);
         if (projectAccessBadge) {
             const accessRole = String(currentProject?.accessRole || '').toLowerCase();
             projectAccessBadge.textContent = ACCESS_ROLE_LABELS[accessRole] || accessRole;
             projectAccessBadge.dataset.role = accessRole;
             projectAccessBadge.classList.toggle('hidden', !accessRole);
-            if (projectHeader) {
-                if (accessRole) projectHeader.dataset.accessRole = accessRole;
-                else delete projectHeader.dataset.accessRole;
-            }
+            if (projectHeader) accessRole ? (projectHeader.dataset.accessRole = accessRole) : delete projectHeader.dataset.accessRole;
         }
         if (manageSharingBtn) manageSharingBtn.classList.toggle('hidden', !currentCapabilities.canManageMembers);
         updateHistoryButtons();
@@ -688,44 +292,22 @@ document.addEventListener('DOMContentLoaded', async () => {
     // =========================================================
     // 移动查看模式（<= 768px）辅助逻辑
     // =========================================================
-
-    function applyMobileViewClass() {
-        document.documentElement.classList.toggle('is-mobile-view', isMobileView);
-    }
+    function applyMobileViewClass() { document.documentElement.classList.toggle('is-mobile-view', isMobileView); }
 
     function syncMobileSceneJump() {
         if (!mobileSceneJumpBtn) return;
         const segments = getSceneSegments();
-        if (segments.length === 0) {
-            mobileSceneJumpBtn.hidden = true;
-            return;
-        }
-        // 仅有一个默认场次且无自定义场名时隐藏该胶囊
-        if (segments.length === 1) {
-            const single = segments[0];
-            const hasCustomName = Boolean(
-                single.divider
-                && normalizeSceneDividerLabel(single.divider.querySelector('.scene-divider-label-text')?.textContent || '')
-            );
-            if (!hasCustomName) {
-                mobileSceneJumpBtn.hidden = true;
-                return;
-            }
-        }
+        const singleNoName = segments.length === 1 && !(segments[0].divider && normalizeSceneDividerLabel(segments[0].divider.querySelector('.scene-divider-label-text')?.textContent || ''));
+        if (segments.length === 0 || singleNoName) { mobileSceneJumpBtn.hidden = true; return; }
         const activeLabel = sceneInput?.value || getSceneSegmentDisplayLabel(segments[0]);
         mobileSceneJumpBtn.hidden = false;
         mobileSceneJumpBtn.dataset.jumpable = segments.length >= 2 ? 'true' : 'false';
-        if (mobileSceneJumpBtn.textContent !== activeLabel) {
-            mobileSceneJumpBtn.textContent = activeLabel;
-        }
+        if (mobileSceneJumpBtn.textContent !== activeLabel) mobileSceneJumpBtn.textContent = activeLabel;
     }
 
     function syncMobileProjectBar() {
         if (!mobileProjectBar) return;
-        if (mobileProjectTitle) {
-            const name = (projectInput ? projectInput.value : '').trim();
-            mobileProjectTitle.textContent = name || '未命名项目';
-        }
+        if (mobileProjectTitle) mobileProjectTitle.textContent = (projectInput ? projectInput.value : '').trim() || '未命名项目';
         syncMobileSceneJump();
         if (mobileTotalDuration && projectTotalDuration) {
             const match = /总时长\s+(.+)$/.exec(projectTotalDuration.textContent || '');
@@ -740,113 +322,68 @@ document.addEventListener('DOMContentLoaded', async () => {
         sceneSheetList.innerHTML = '';
         const currentSegment = resolveCurrentSceneSegment(segments);
         segments.forEach((segment) => {
-            const button = document.createElement('button');
-            button.type = 'button';
-            button.className = 'mobile-scene-sheet-item';
-            if (currentSegment && segment.index === currentSegment.index) {
-                button.classList.add('is-current');
-            }
-            const label = document.createElement('span');
-            label.className = 'mobile-scene-sheet-label';
-            label.textContent = getSceneSegmentDisplayLabel(segment);
-            const count = document.createElement('span');
-            count.className = 'mobile-scene-sheet-count';
-            count.textContent = `${segment.cards.length}镜 · ${formatShotDurationNumber(sumSceneCardsDuration(segment.cards))}s`;
-            button.append(label, count);
+            const isCurrent = Boolean(currentSegment && segment.index === currentSegment.index);
+            const button = el('button', `mobile-scene-sheet-item${isCurrent ? ' is-current' : ''}`, '', { type: 'button' });
+            button.append(
+                el('span', 'mobile-scene-sheet-label', getSceneSegmentDisplayLabel(segment)),
+                el('span', 'mobile-scene-sheet-count', `${segment.cards.length}镜 · ${formatShotDurationNumber(sumSceneCardsDuration(segment.cards))}s`)
+            );
             button.addEventListener('click', () => {
-                if (segment.divider && segment.divider.dataset.collapsed === 'true') {
-                    applySceneDividerCollapsedState(segment.divider, false, false);
-                }
+                if (segment.divider?.dataset.collapsed === 'true') applySceneDividerCollapsedState(segment.divider, false, false);
                 const target = getSceneSegmentStartElement(segment);
                 closeMobileSceneSheet();
-                requestAnimationFrame(() => {
-                    target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-                });
+                requestAnimationFrame(() => target?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
             });
             sceneSheetList.appendChild(button);
         });
     }
-
     function openMobileSceneSheet() {
-        if (!isMobileView) return;
-        const segments = getSceneSegments();
+        const segments = isMobileView ? getSceneSegments() : [];
         if (segments.length === 0) return;
         buildSceneSheetItems(segments);
         sceneSheetBackdrop.hidden = false;
         document.body.style.overflow = 'hidden';
     }
-
     function closeMobileSceneSheet() {
         if (sceneSheetBackdrop.hidden) return;
         sceneSheetBackdrop.hidden = true;
-        if (!shotLightbox.classList.contains('is-open')) {
-            document.body.style.overflow = '';
-        }
+        if (!shotLightbox.classList.contains('is-open')) document.body.style.overflow = '';
     }
-
-    sceneSheetBackdrop.addEventListener('click', (event) => {
-        if (event.target === sceneSheetBackdrop) closeMobileSceneSheet();
-    });
+    sceneSheetBackdrop.addEventListener('click', (e) => { if (e.target === sceneSheetBackdrop) closeMobileSceneSheet(); });
     sceneSheetBackdrop.querySelector('.mobile-scene-sheet-close')?.addEventListener('click', closeMobileSceneSheet);
 
-    // =========================================================
-    // 全屏大图灯箱
-    // =========================================================
-
     function buildLightboxItemFromCard(card, sceneLabel = '') {
-        const shotNumber = card.querySelector('.shot-index')?.textContent?.trim() || '';
-        const timeInput = card.querySelector('.shot-time-input');
-        const duration = (timeInput?.value || '').trim();
-        const sizeSelect = card.querySelector('.shot-size-select');
-        const moveSelect = card.querySelector('.camera-movement-select');
+        const duration = (card.querySelector('.shot-time-input')?.value || '').trim();
         const checkedRadio = card.querySelector('.shot-camera-move input[type="radio"]:checked');
-        const tags = [];
-        if (sceneLabel) tags.push(sceneLabel);
-        if (checkedRadio?.value) tags.push(toChineseMoveLabel(checkedRadio.value));
-        if (sizeSelect?.value) tags.push(sizeSelect.value);
-        if (moveSelect?.value) tags.push(moveSelect.value);
-        if (card.querySelector('.vfx-checkbox input[type="checkbox"]')?.checked) tags.push('VFX');
-        if (duration) tags.push(`${duration}s`);
-        const actionField = card.querySelector('.text-action');
-        const dialogueField = card.querySelector('.text-dialogue');
         return {
             src: card.querySelector('.shot-image-preview')?.src || '',
-            shotNumber,
-            tags,
-            action: getEditablePlainText(actionField).trim(),
-            note: getEditablePlainText(dialogueField).trim()
+            shotNumber: card.querySelector('.shot-index')?.textContent?.trim() || '',
+            tags: [
+                sceneLabel, checkedRadio?.value ? toChineseMoveLabel(checkedRadio.value) : '',
+                card.querySelector('.shot-size-select')?.value, card.querySelector('.camera-movement-select')?.value,
+                card.querySelector('.vfx-checkbox input[type="checkbox"]')?.checked ? 'VFX' : '', duration ? `${duration}s` : ''
+            ].filter(Boolean),
+            action: getEditablePlainText(card.querySelector('.text-action')).trim(),
+            note: getEditablePlainText(card.querySelector('.text-dialogue')).trim()
         };
     }
-
     function collectEditorLightboxItems() {
-        // 用场次分段计算每张卡真实所属场次，而不是当前视口的 sceneInput
-        const segments = getSceneSegments();
-        const items = [];
+        const segments = getSceneSegments(), items = [];
         storyboardGrid.querySelectorAll('.shot-card').forEach((card) => {
             const preview = card.querySelector('.shot-image-preview');
             if (!preview || preview.style.display === 'none' || !preview.src) return;
             const sceneIndex = getSceneIndexForCard(card, segments);
-            const sceneLabel = sceneIndex >= 0 ? getSceneSegmentDisplayLabel(segments[sceneIndex]) : '';
-            items.push({ ...buildLightboxItemFromCard(card, sceneLabel), src: preview.src, card });
+            items.push({ ...buildLightboxItemFromCard(card, sceneIndex >= 0 ? getSceneSegmentDisplayLabel(segments[sceneIndex]) : ''), src: preview.src, card });
         });
         return items;
     }
-
     function renderShotLightbox() {
         const item = lightboxItems[lightboxIndex];
         if (!item) return;
         if (lightboxImage.src !== item.src) lightboxImage.src = item.src;
         lightboxLabel.textContent = item.shotNumber ? `SHOT #${item.shotNumber}` : '参考图';
-        lightboxCounter.textContent = lightboxItems.length > 1
-            ? `${lightboxIndex + 1} / ${lightboxItems.length}`
-            : '';
-        lightboxTags.innerHTML = '';
-        (item.tags || []).forEach((tag) => {
-            const tagEl = document.createElement('span');
-            tagEl.className = 'shot-lightbox-tag';
-            tagEl.textContent = tag;
-            lightboxTags.appendChild(tagEl);
-        });
+        lightboxCounter.textContent = lightboxItems.length > 1 ? `${lightboxIndex + 1} / ${lightboxItems.length}` : '';
+        lightboxTags.replaceChildren(...(item.tags || []).map((tag) => el('span', 'shot-lightbox-tag', tag)));
         lightboxText.textContent = item.action || '';
         lightboxText.style.display = item.action ? '' : 'none';
         lightboxNote.textContent = item.note || '';
@@ -855,7 +392,6 @@ document.addEventListener('DOMContentLoaded', async () => {
         lightboxNextBtn.disabled = lightboxIndex >= lightboxItems.length - 1;
         shotLightbox.classList.remove('is-clean');
     }
-
     function openShotLightbox(items, startIndex = 0) {
         if (!Array.isArray(items) || items.length === 0) return;
         lightboxItems = items;
@@ -865,535 +401,197 @@ document.addEventListener('DOMContentLoaded', async () => {
         shotLightbox.setAttribute('aria-hidden', 'false');
         document.body.style.overflow = 'hidden';
     }
-
     function closeShotLightbox() {
         if (!shotLightbox.classList.contains('is-open')) return;
-        shotLightbox.classList.remove('is-open');
-        shotLightbox.classList.remove('is-clean');
+        shotLightbox.classList.remove('is-open', 'is-clean');
         shotLightbox.setAttribute('aria-hidden', 'true');
         lightboxImage.src = '';
         lightboxItems = [];
-        if (sceneSheetBackdrop.hidden) {
-            document.body.style.overflow = '';
-        }
+        if (sceneSheetBackdrop.hidden) document.body.style.overflow = '';
     }
-
     function stepShotLightbox(delta) {
         const nextIndex = lightboxIndex + delta;
-        if (nextIndex < 0 || nextIndex >= lightboxItems.length) return;
-        lightboxIndex = nextIndex;
-        renderShotLightbox();
+        if (nextIndex >= 0 && nextIndex < lightboxItems.length) { lightboxIndex = nextIndex; renderShotLightbox(); }
     }
-
     shotLightbox.querySelector('.shot-lightbox-close')?.addEventListener('click', closeShotLightbox);
     lightboxPrevBtn.addEventListener('click', () => stepShotLightbox(-1));
     lightboxNextBtn.addEventListener('click', () => stepShotLightbox(1));
-    lightboxImage.addEventListener('click', () => {
-        shotLightbox.classList.toggle('is-clean');
-    });
-
+    lightboxImage.addEventListener('click', () => shotLightbox.classList.toggle('is-clean'));
     let lightboxTouchStart = null;
-    shotLightbox.addEventListener('touchstart', (event) => {
-        if (event.touches.length !== 1) return;
-        const touch = event.touches[0];
-        lightboxTouchStart = { x: touch.clientX, y: touch.clientY };
-    }, { passive: true });
-    shotLightbox.addEventListener('touchend', (event) => {
-        if (!lightboxTouchStart || event.changedTouches.length !== 1) return;
-        const touch = event.changedTouches[0];
-        const dx = touch.clientX - lightboxTouchStart.x;
-        const dy = touch.clientY - lightboxTouchStart.y;
+    shotLightbox.addEventListener('touchstart', (e) => { if (e.touches.length === 1) lightboxTouchStart = { x: e.touches[0].clientX, y: e.touches[0].clientY }; }, { passive: true });
+    shotLightbox.addEventListener('touchend', (e) => {
+        if (!lightboxTouchStart || e.changedTouches.length !== 1) return;
+        const dx = e.changedTouches[0].clientX - lightboxTouchStart.x, dy = e.changedTouches[0].clientY - lightboxTouchStart.y;
         lightboxTouchStart = null;
-        if (Math.abs(dx) >= 42 && Math.abs(dx) > Math.abs(dy) * 1.4) {
-            stepShotLightbox(dx < 0 ? 1 : -1);
-        }
+        if (Math.abs(dx) >= 42 && Math.abs(dx) > Math.abs(dy) * 1.4) stepShotLightbox(dx < 0 ? 1 : -1);
     }, { passive: true });
 
     // =========================================================
     // 移动端顶栏按钮 & 断点切换
     // =========================================================
-
     mobileBackToHomeBtn?.addEventListener('click', () => {
-        if (isShareMode) return;
-        navigateToHome().catch((error) => {
-            console.error('Navigate home failed:', error);
-            alert('返回主页失败，请稍后重试。');
-        });
+        if (!isShareMode) navigateToHome().catch((err) => { console.error('Navigate home failed:', err); alert('返回主页失败，请稍后重试。'); });
     });
 
-    // 主页手机端可折叠搜索框
     function setMobileHomeSearchOpen(open) {
         if (!homeHeader) return;
         homeHeader.classList.toggle('is-mobile-search-open', open);
-        if (open) {
-            projectSearchInput?.focus();
-        } else if (projectSearchInput && projectSearchInput.value) {
-            projectSearchInput.value = '';
-            refreshProjects();
-        }
+        if (open) projectSearchInput?.focus();
+        else if (projectSearchInput?.value) { projectSearchInput.value = ''; refreshProjects(); }
     }
 
     mobileHomeSearchBtn?.addEventListener('click', () => setMobileHomeSearchOpen(true));
     mobileHomeSearchCancelBtn?.addEventListener('click', () => setMobileHomeSearchOpen(false));
-
-    mobileOpenRundownBtn?.addEventListener('click', () => {
-        openRundownView().catch((error) => {
-            console.error('Open rundown failed:', error);
-            window.alert(error.message || '打开 Rundown 失败。');
-        });
-    });
-
-    mobileSceneJumpBtn?.addEventListener('click', () => {
-        if (mobileSceneJumpBtn.dataset.jumpable !== 'true') return;
-        openMobileSceneSheet();
-    });
+    mobileOpenRundownBtn?.addEventListener('click', () => openRundownView().catch((err) => { console.error('Open rundown failed:', err); window.alert(err.message || '打开 Rundown 失败。'); }));
+    mobileSceneJumpBtn?.addEventListener('click', () => { if (mobileSceneJumpBtn.dataset.jumpable === 'true') openMobileSceneSheet(); });
 
     async function handleMobileViewChange() {
         const wasMobileView = isMobileView;
         isMobileView = Boolean(mobileViewMedia && mobileViewMedia.matches);
         if (wasMobileView === isMobileView) return;
-        applyMobileViewClass();
-        setMultiSelectMode(false);
-        closeAllColorPalettes();
-        hideTextColorPalette();
-        addDropdownMenu.classList.remove('show');
-        exportDropdownMenu.classList.remove('show');
-        exportDropdownToggle.setAttribute('aria-expanded', 'false');
-
+        applyMobileViewClass(); setMultiSelectMode(false); closeAllColorPalettes(); hideTextColorPalette();
+        addDropdownMenu.classList.remove('show'); exportDropdownMenu.classList.remove('show'); exportDropdownToggle.setAttribute('aria-expanded', 'false');
         if (isMobileView) {
-            // 切入手机态：先把未保存内容落库，再释放单卡锁，避免手机端占锁
+            rundownLockHeld = false;
+            orderLockHeld = false;
             if (currentProjectId && !isShareMode) {
-                try {
-                    await flushPendingSave();
-                } catch (error) {
-                    console.warn('Flush save before mobile switch failed:', error);
-                }
+                try { await flushPendingSave(); } catch (err) { console.warn('Flush save before mobile switch failed:', err); }
                 activeLockItemKey = '';
-                if (collabClient) {
-                    try { await collabClient.releaseLock(''); } catch { /* ignore */ }
-                }
+                if (collabClient) try { await collabClient.releaseLock(''); } catch {}
             }
         }
-
         if (!isMobileView) {
-            // 切回桌面态：收起手机端搜索展开态
             homeHeader?.classList.remove('is-mobile-search-open');
+            renderCollabStatusBanner();
         }
-
-        applyEditorAccess();
-        scheduleSyncProjectHeaderWidth(true);
-        scheduleSyncSceneHeaderInputByViewport();
-        scheduleSyncShotGroupFrames();
-        syncMobileProjectBar();
+        applyEditorAccess(); scheduleSyncProjectHeaderWidth(true); scheduleSyncSceneHeaderInputByViewport(); scheduleSyncShotGroupFrames(); syncMobileProjectBar();
     }
-
     if (mobileViewMedia) {
-        const addMediaListener = (handler) => {
-            if (typeof mobileViewMedia.addEventListener === 'function') {
-                mobileViewMedia.addEventListener('change', handler);
-            } else if (typeof mobileViewMedia.addListener === 'function') {
-                mobileViewMedia.addListener(handler);
-            }
-        };
-        addMediaListener(() => { void handleMobileViewChange(); });
+        const onMediaChange = () => { void handleMobileViewChange(); };
+        if (typeof mobileViewMedia.addEventListener === 'function') mobileViewMedia.addEventListener('change', onMediaChange);
+        else if (typeof mobileViewMedia.addListener === 'function') mobileViewMedia.addListener(onMediaChange);
     }
     applyMobileViewClass();
 
-    function stopLockHeartbeat() {
-        if (editLockHeartbeatTimer) clearInterval(editLockHeartbeatTimer);
-        editLockHeartbeatTimer = null;
-        editLockHeartbeatPromise = null;
-    }
-
-    async function heartbeatCurrentProjectLock() {
-        if (editLockHeartbeatPromise) {
-            return editLockHeartbeatPromise;
-        }
-        if (!editLeaseToken || !currentProjectId || isShareMode) {
-            return false;
-        }
-
-        const projectId = currentProjectId;
-        const lease = editLeaseToken;
-        const heartbeatPromise = (async () => {
-            try {
-                await apiRequest(`/api/projects/${projectId}/lock`, {
-                    method: 'PATCH', headers: { 'X-Edit-Lease': lease }
-                });
-                return currentProjectId === projectId && editLeaseToken === lease;
-            } catch (error) {
-                if (currentProjectId !== projectId || editLeaseToken !== lease) {
-                    return false;
-                }
-                if (error.status === 423 || error.status === 404) {
-                    const takeoverHolder = showTakeoverNotice(error);
-                    editLeaseToken = '';
-                    saveConflictActive = true;
-                    stopLockHeartbeat();
-                    setLockBanner(
-                        takeoverHolder
-                            ? `编辑权已被 ${takeoverHolder} 接管，本地内容不会继续自动保存。`
-                            : '编辑权已失效，本地内容不会继续自动保存。',
-                        {
-                            reload: true,
-                            saveCopy: hasUnsavedChanges,
-                            editor: error.details
-                                ? { name: takeoverHolder, username: error.details.username || '', avatarUrl: error.details.avatarUrl || '' }
-                                : null
-                        }
-                    );
-                    applyEditorAccess();
-                }
-                return false;
-            }
-        })();
-
-        editLockHeartbeatPromise = heartbeatPromise;
-        try {
-            return await heartbeatPromise;
-        } finally {
-            if (editLockHeartbeatPromise === heartbeatPromise) {
-                editLockHeartbeatPromise = null;
-            }
-        }
-    }
-
-    function startLockHeartbeat() {
-        stopLockHeartbeat();
-        if (!editLeaseToken || !currentProjectId) return;
-        editLockHeartbeatTimer = setInterval(() => {
-            heartbeatCurrentProjectLock();
-        }, EDIT_LOCK_HEARTBEAT_MS);
-    }
-
-    async function releaseCurrentLock() {
-        stopLockHeartbeat();
-        const projectId = currentProjectId;
-        const lease = editLeaseToken;
-        editLeaseToken = '';
-        if (!projectId || !lease || isShareMode) return;
-        try {
-            await apiRequest(`/api/projects/${projectId}/lock`, {
-                method: 'DELETE', headers: { 'X-Edit-Lease': lease }, keepalive: true
-            });
-        } catch {
-            // The lease will expire automatically.
-        }
-    }
-
-    function stopProjectPresenceHeartbeat() {
-        if (projectPresenceHeartbeatTimer) clearInterval(projectPresenceHeartbeatTimer);
-        projectPresenceHeartbeatTimer = null;
-        projectPresenceHeartbeatPromise = null;
-    }
-
+    const stopProjectPresenceHeartbeat = () => { if (projectPresenceHeartbeatTimer) clearInterval(projectPresenceHeartbeatTimer); projectPresenceHeartbeatTimer = projectPresenceHeartbeatPromise = null; };
     async function heartbeatProjectPresence() {
         if (projectPresenceHeartbeatPromise || !currentProjectId || isShareMode) return false;
-        const projectId = currentProjectId;
-        projectPresenceHeartbeatPromise = apiRequest(`/api/projects/${projectId}/presence`, {
-            method: 'PATCH', headers: { 'X-Project-Presence': PROJECT_PRESENCE_ID }
-        })
-            .then(() => true)
-            .catch(() => false)
-            .finally(() => { projectPresenceHeartbeatPromise = null; });
+        projectPresenceHeartbeatPromise = apiRequest(`/api/projects/${currentProjectId}/presence`, { method: 'PATCH', headers: { 'X-Project-Presence': PROJECT_PRESENCE_ID } })
+            .then(() => true).catch(() => false).finally(() => { projectPresenceHeartbeatPromise = null; });
         return projectPresenceHeartbeatPromise;
     }
-
     async function releaseProjectPresence() {
         stopProjectPresenceHeartbeat();
-        const projectId = currentProjectId;
-        if (!projectId || isShareMode) return;
-        try {
-            await apiRequest(`/api/projects/${projectId}/presence`, {
-                method: 'DELETE', headers: { 'X-Project-Presence': PROJECT_PRESENCE_ID }, keepalive: true
-            });
-        } catch {
-            // The presence will expire automatically.
-        }
+        if (!currentProjectId || isShareMode) return;
+        try { await apiRequest(`/api/projects/${currentProjectId}/presence`, { method: 'DELETE', headers: { 'X-Project-Presence': PROJECT_PRESENCE_ID }, keepalive: true }); } catch {}
     }
-
     async function startProjectPresence() {
         if (!currentProjectId || isShareMode) return;
         stopProjectPresenceHeartbeat();
         try {
-            await apiRequest(`/api/projects/${currentProjectId}/presence`, {
-                method: 'POST', headers: { 'X-Project-Presence': PROJECT_PRESENCE_ID }
-            });
+            await apiRequest(`/api/projects/${currentProjectId}/presence`, { method: 'POST', headers: { 'X-Project-Presence': PROJECT_PRESENCE_ID } });
             projectPresenceHeartbeatTimer = setInterval(() => { heartbeatProjectPresence(); }, 10000);
-        } catch (error) {
-            console.warn('Project presence unavailable:', error);
-        }
+        } catch (error) { console.warn('Project presence unavailable:', error); }
     }
 
-    async function acquireCurrentProjectLock(force = false) {
-        if (!currentProjectId || !currentCapabilities.canEdit || isShareMode) return false;
-        try {
-            const lock = await apiRequest(`/api/projects/${currentProjectId}/lock`, {
-                method: 'POST', body: JSON.stringify({ force })
-            });
-            editLeaseToken = lock.leaseToken;
-            currentProjectVersion = lock.version;
-            saveConflictActive = false;
-            takeoverNoticeShown = false;
-            setSaveStatusState(hasUnsavedChanges ? 'unsaved' : 'saved');
-            const selfName = accessContext.user?.displayName || accessContext.user?.username || '';
-            setLockBanner('', {
-                showSaveStatus: true,
-                editor: {
-                    name: selfName,
-                    username: accessContext.user?.username || '',
-                    avatarUrl: accessContext.user?.avatarUrl || ''
-                },
-                stateText: '正在编辑'
-            });
-            applyEditorAccess();
-            startLockHeartbeat();
-            return true;
-        } catch (error) {
-            editLeaseToken = '';
-            const holder = error.details?.displayName || error.details?.username || '另一位用户';
-            setLockBanner('', {
-                force: Boolean(currentCapabilities.canForceLock),
-                editor: {
-                    name: holder,
-                    username: error.details?.username || '',
-                    avatarUrl: error.details?.avatarUrl || ''
-                },
-                stateText: '正在编辑',
-                showReadonlyStatus: true
-            });
-            applyEditorAccess();
-            return false;
-        }
-    }
-
-    async function saveLocalStateAsCopy() {
-        if (!currentProjectId || !currentCapabilities.canDuplicate) return;
-        const snapshot = buildStateSnapshot();
-        try {
-            const created = await apiRequest('/api/projects', {
-                method: 'POST',
-                body: JSON.stringify({ name: `${snapshot.name || '未命名项目'} 冲突副本`, sourceProjectId: currentProjectId })
-            });
-            const lock = await apiRequest(`/api/projects/${created.id}/lock`, { method: 'POST', body: '{}' });
-            const saved = await apiRequest(`/api/projects/${created.id}`, {
-                method: 'PUT',
-                headers: { 'X-Edit-Lease': lock.leaseToken },
-                body: JSON.stringify({ ...snapshot, baseVersion: created.version })
-            });
-            currentProjectId = saved.id;
-            editLeaseToken = lock.leaseToken;
-            saveConflictActive = false;
-            applyProjectToEditor(saved);
-            // 副本已保存：释放整本锁，改走单卡协同
-            await releaseCurrentLock();
-            teardownCollab();
-            lastSyncedSnapshot = cloneSnapshot(saved);
-            currentProjectItemLocks = Array.isArray(saved.itemLocks) ? saved.itemLocks : [];
-            rebuildRemoteItemLocks();
-            ensureCollabClient().connect(saved.id);
-            switchToEditor({ syncHistory: true, replaceHistory: false });
-            setLockBanner('本地内容已另存为新项目。');
-        } catch (error) {
-            alert(error.message || '另存为副本失败。');
-        }
-    }
-    function clearPreloadViewClasses() {
-        document.documentElement.classList.remove(PRELOAD_HOME_CLASS, PRELOAD_EDITOR_CLASS);
-    }
-    function switchToHome(options = {}) {
-        const { syncHistory = true, replaceHistory = false } = options;
+    const clearPreloadViewClasses = () => document.documentElement.classList.remove(PRELOAD_HOME_CLASS, PRELOAD_EDITOR_CLASS);
+    function activateAppView(activeView, storageView) {
         clearPreloadViewClasses();
-        setMultiSelectMode(false);
-        homeView.classList.remove('hidden');
-        editorView.classList.add('hidden');
-        rundownView.classList.add('hidden');
-        sessionStorage.setItem(VIEW_STORAGE_KEY, 'home');
+        if (activeView !== editorView) setMultiSelectMode(false);
+        homeView.classList.toggle('hidden', activeView !== homeView);
+        editorView.classList.toggle('hidden', activeView !== editorView);
+        rundownView.classList.toggle('hidden', activeView !== rundownView);
+        sessionStorage.setItem(VIEW_STORAGE_KEY, storageView);
+    }
+    function switchToHome({ syncHistory = true, replaceHistory = false } = {}) {
+        activateAppView(homeView, 'home');
         sessionStorage.removeItem(PROJECT_STORAGE_KEY);
-        if (syncHistory) {
-            syncBrowserHistory({ view: 'home' }, replaceHistory);
-        }
+        if (syncHistory) syncBrowserHistory({ view: 'home' }, replaceHistory);
     }
-
-    function switchToEditor(options = {}) {
-        const { syncHistory = true, replaceHistory = false } = options;
-        clearPreloadViewClasses();
-        homeView.classList.add('hidden');
-        editorView.classList.remove('hidden');
-        rundownView.classList.add('hidden');
-        sessionStorage.setItem(VIEW_STORAGE_KEY, 'editor');
-        if (currentProjectId) {
-            sessionStorage.setItem(PROJECT_STORAGE_KEY, String(currentProjectId));
-        }
-        if (syncHistory && currentProjectId) {
-            syncBrowserHistory({ view: 'editor', projectId: currentProjectId }, replaceHistory);
-        }
-        scheduleSyncProjectHeaderWidth(true);
-        scheduleSyncSceneHeaderInputByViewport();
-        scheduleSyncShotGroupFrames();
-        syncMobileProjectBar();
-        updateHistoryButtons();
+    function switchToEditor({ syncHistory = true, replaceHistory = false } = {}) {
+        activateAppView(editorView, 'editor');
+        if (currentProjectId) sessionStorage.setItem(PROJECT_STORAGE_KEY, String(currentProjectId));
+        if (syncHistory && currentProjectId) syncBrowserHistory({ view: 'editor', projectId: currentProjectId }, replaceHistory);
+        scheduleSyncProjectHeaderWidth(true); scheduleSyncSceneHeaderInputByViewport(); scheduleSyncShotGroupFrames(); syncMobileProjectBar(); updateHistoryButtons();
     }
-
     function syncShareViewHistory(viewName, replaceHistory = false) {
         if (!isShareMode) return;
         const params = new URLSearchParams(window.location.search);
-        if (viewName === 'rundown') params.set('view', 'rundown');
-        else params.delete('view');
-        const nextUrl = `${window.location.pathname}${params.toString() ? `?${params}` : ''}${window.location.hash}`;
-        const method = replaceHistory ? 'replaceState' : 'pushState';
-        window.history[method]({ app: 'storyboard-share', view: viewName }, '', nextUrl);
+        viewName === 'rundown' ? params.set('view', 'rundown') : params.delete('view');
+        window.history[replaceHistory ? 'replaceState' : 'pushState']({ app: 'storyboard-share', view: viewName }, '', `${window.location.pathname}${params.toString() ? `?${params}` : ''}${window.location.hash}`);
     }
-
-    function switchToRundown(options = {}) {
-        const { syncHistory = true, replaceHistory = false } = options;
-        clearPreloadViewClasses();
-        setMultiSelectMode(false);
-        homeView.classList.add('hidden');
-        editorView.classList.add('hidden');
-        rundownView.classList.remove('hidden');
-        sessionStorage.setItem(VIEW_STORAGE_KEY, 'rundown');
+    function switchToRundown({ syncHistory = true, replaceHistory = false } = {}) {
+        activateAppView(rundownView, 'rundown');
         if (syncHistory) {
             if (isShareMode) syncShareViewHistory('rundown', replaceHistory);
             else syncBrowserHistory({ view: 'rundown', projectId: currentProjectId }, replaceHistory);
         }
         updateHistoryButtons();
     }
-
     async function openRundownView(options = {}) {
         const { syncHistory = true, replaceHistory = false, flushSave = true } = options;
         if (!currentProject) return false;
-        flushPendingDeletionTasks();
-        flushPendingHistoryInput();
-        if (flushSave && !await flushPendingSave()) {
-            window.alert('当前分镜尚未保存，暂时无法进入 Rundown。');
-            return false;
-        }
-        const projectForRundown = { ...currentProject, rundown: currentRundown };
-        rundownController.open(projectForRundown, { readOnly: editorReadOnly });
+        flushPendingDeletionTasks(); flushPendingHistoryInput();
+        if (flushSave && !await flushPendingSave()) { window.alert('当前分镜尚未保存，暂时无法进入 Rundown。'); return false; }
+        const liveSnapshot = buildStateSnapshot();
+        rundownController.open({ ...currentProject, shots: liveSnapshot.shots, rundown: currentRundown }, { readOnly: editorReadOnly });
         claimRundownLock();
         switchToRundown({ syncHistory, replaceHistory });
         return true;
     }
-
     function returnToStoryboardFromRundown() {
-        flushPendingHistoryInput();
-        releaseRundownLock();
+        flushPendingHistoryInput(); releaseRundownLock();
         switchToEditor({ syncHistory: !isShareMode, replaceHistory: false });
         if (isShareMode) syncShareViewHistory('editor', false);
     }
 
     function scheduleSyncProjectHeaderWidth(runDouble = false) {
-        if (pendingHeaderSyncRaf) {
-            cancelAnimationFrame(pendingHeaderSyncRaf);
-        }
-
+        if (pendingHeaderSyncRaf) cancelAnimationFrame(pendingHeaderSyncRaf);
         pendingHeaderSyncRaf = requestAnimationFrame(() => {
             pendingHeaderSyncRaf = null;
             syncProjectHeaderWidth();
-            if (runDouble) {
-                requestAnimationFrame(syncProjectHeaderWidth);
-            }
+            if (runDouble) requestAnimationFrame(syncProjectHeaderWidth);
         });
     }
 
     function syncProjectHeaderWidth() {
-        const perfMeta = {
-            inEditor: !editorView.classList.contains('hidden'),
-            availableWidth: 0,
-            itemCount: 0,
-            cardCount: 0,
-            targetColumns: 0
-        };
-
+        const perfMeta = { inEditor: !editorView.classList.contains('hidden'), availableWidth: 0, itemCount: 0, cardCount: 0, targetColumns: 0 };
         perfMeasureSync('syncProjectHeaderWidth', () => {
-            if (!projectHeader || !storyboardGrid || editorView.classList.contains('hidden')) {
-                return;
-            }
-
+            if (!projectHeader || !storyboardGrid || editorView.classList.contains('hidden')) return;
             const availableWidth = Math.max(0, storyboardGrid.clientWidth);
             perfMeta.availableWidth = Math.round(availableWidth);
-            if (availableWidth > 0) {
-                storyboardGrid.style.setProperty('--storyboard-content-width', `${Math.round(availableWidth)}px`);
-            } else {
-                storyboardGrid.style.removeProperty('--storyboard-content-width');
-            }
-
-            projectHeader.style.width = '';
-            projectHeader.style.maxWidth = '';
-            projectHeader.style.marginLeft = '';
-            projectHeader.style.marginRight = '';
-
+            if (availableWidth > 0) storyboardGrid.style.setProperty('--storyboard-content-width', `${Math.round(availableWidth)}px`);
+            else storyboardGrid.style.removeProperty('--storyboard-content-width');
+            projectHeader.style.width = projectHeader.style.maxWidth = projectHeader.style.marginLeft = projectHeader.style.marginRight = '';
             const items = Array.from(storyboardGrid.children).filter((item) => !item.classList.contains('scene-divider-trigger'));
             const allCards = items.filter((item) => item.classList.contains('shot-card'));
             perfMeta.itemCount = items.length;
             perfMeta.cardCount = allCards.length;
-            if (allCards.length === 0) {
-                storyboardGrid.style.setProperty('--grid-columns', '1');
-                return;
-            }
-
-            let hasDivider = false;
-            let dividerCount = 0;
-            let currentSceneCount = 0;
-            let maxSceneCount = 0;
+            if (allCards.length === 0) return storyboardGrid.style.setProperty('--grid-columns', '1');
+            let dividerCount = 0, currentSceneCount = 0, maxSceneCount = 0;
             items.forEach((item) => {
-                if (item.classList.contains('scene-divider')) {
-                    hasDivider = true;
-                    dividerCount += 1;
-                    maxSceneCount = Math.max(maxSceneCount, currentSceneCount);
-                    currentSceneCount = 0;
-                    return;
-                }
-                if (item.classList.contains('shot-card')) {
-                    currentSceneCount += 1;
-                }
+                if (item.classList.contains('scene-divider')) { dividerCount += 1; maxSceneCount = Math.max(maxSceneCount, currentSceneCount); currentSceneCount = 0; }
+                else if (item.classList.contains('shot-card')) currentSceneCount += 1;
             });
             maxSceneCount = Math.max(maxSceneCount, currentSceneCount);
-            const sceneCount = hasDivider ? dividerCount : 1;
-            const targetSceneCards = hasDivider ? maxSceneCount : allCards.length;
-
-            const gridComputedStyle = window.getComputedStyle(storyboardGrid);
-            const rootComputedStyle = window.getComputedStyle(document.documentElement);
-            const gridGap = Number.parseFloat(gridComputedStyle.columnGap) || 20;
-            const shotCardWidth = Number.parseFloat(rootComputedStyle.getPropertyValue('--shot-card-width')) || 285;
-            const maxColumnsByWidth = Math.max(1, Math.floor((availableWidth + gridGap) / (shotCardWidth + gridGap)));
-            // 手机端强制单列铺满，不做多列/居中排版
-            const targetColumns = isMobileView ? 1 : Math.max(1, Math.min(targetSceneCards, maxColumnsByWidth));
+            const sceneCount = dividerCount > 0 ? dividerCount : 1, targetSceneCards = dividerCount > 0 ? maxSceneCount : allCards.length;
+            const gridGap = Number.parseFloat(window.getComputedStyle(storyboardGrid).columnGap) || 20;
+            const shotCardWidth = Number.parseFloat(window.getComputedStyle(document.documentElement).getPropertyValue('--shot-card-width')) || 285;
+            const maxCols = Math.max(1, Math.floor((availableWidth + gridGap) / (shotCardWidth + gridGap)));
+            const targetColumns = isMobileView ? 1 : Math.max(1, Math.min(targetSceneCards, maxCols));
             perfMeta.targetColumns = targetColumns;
             storyboardGrid.style.setProperty('--grid-columns', String(targetColumns));
-
-            // Center each visible scene within the shared target column width.
-            allCards.forEach((card) => {
-                card.style.gridColumnStart = '';
-            });
             let visibleSceneCards = [];
             const flushVisibleScene = () => {
-                if (visibleSceneCards.length === 0) {
-                    return;
-                }
-                const sceneVisibleCount = visibleSceneCards.length;
-                const shouldCenterThisScene = sceneCount === 1;
-                const startColumn = shouldCenterThisScene && sceneVisibleCount < targetColumns
-                    ? Math.floor((targetColumns - sceneVisibleCount) / 2) + 1
-                    : 1;
-                // 卡片组不再强制挤在同一行：只给这一场的第一张指定起始列，
-                // 其余交给网格自动排，排不下就在行尾自然换行，
-                // 换行处的连接带由 renderShotGroupFrames 补。
-                visibleSceneCards[0].style.gridColumnStart = String(startColumn);
+                if (visibleSceneCards.length === 0) return;
+                visibleSceneCards[0].style.gridColumnStart = String(sceneCount === 1 && visibleSceneCards.length < targetColumns ? Math.floor((targetColumns - visibleSceneCards.length) / 2) + 1 : 1);
                 visibleSceneCards = [];
             };
-
             items.forEach((item) => {
-                if (item.classList.contains('scene-divider')) {
-                    flushVisibleScene();
-                    return;
-                }
-                if (!item.classList.contains('shot-card')) {
-                    return;
-                }
-                if (!item.classList.contains('scene-collapsed-hidden')) {
-                    visibleSceneCards.push(item);
+                if (item.classList.contains('scene-divider')) flushVisibleScene();
+                else if (item.classList.contains('shot-card')) {
+                    item.style.gridColumnStart = '';
+                    if (!item.classList.contains('scene-collapsed-hidden')) visibleSceneCards.push(item);
                 }
             });
             flushVisibleScene();
@@ -1402,1146 +600,507 @@ document.addEventListener('DOMContentLoaded', async () => {
         scheduleSyncCardInsertTriggers();
     }
 
-    function clearTextSelection() {
-        const selection = window.getSelection && window.getSelection();
-        if (selection && selection.rangeCount > 0) {
-            selection.removeAllRanges();
-        }
-    }
-
-    function closeAllColorPalettes() {
-        document.querySelectorAll('.scene-color-palette.show').forEach((palette) => {
-            palette.classList.remove('show');
-        });
-    }
-
-    function hideTextColorPalette() {
-        textColorPalette.classList.remove('show');
-        textColorPalette.setAttribute('aria-hidden', 'true');
-        activeTextColorRange = null;
-        activeTextColorField = null;
-    }
-
+    function clearTextSelection() { const sel = window.getSelection?.(); if (sel && sel.rangeCount > 0) sel.removeAllRanges(); }
+    const closeAllColorPalettes = () => document.querySelectorAll('.scene-color-palette.show').forEach((p) => p.classList.remove('show'));
+    function hideTextColorPalette() { textColorPalette.classList.remove('show'); textColorPalette.setAttribute('aria-hidden', 'true'); activeTextColorRange = activeTextColorField = null; }
     function showTextColorPaletteAt(clientX, clientY) {
-        const fallbackX = window.innerWidth / 2;
-        const fallbackY = window.innerHeight / 2;
-        const nextX = Number.isFinite(clientX) ? clientX : (lastTextColorPointer?.x ?? fallbackX);
-        const nextY = Number.isFinite(clientY) ? clientY : (lastTextColorPointer?.y ?? fallbackY);
+        const nextX = Number.isFinite(clientX) ? clientX : (lastTextColorPointer?.x ?? window.innerWidth / 2);
+        const nextY = Number.isFinite(clientY) ? clientY : (lastTextColorPointer?.y ?? window.innerHeight / 2);
         lastTextColorPointer = { x: nextX, y: nextY };
-
-        textColorPalette.classList.add('show');
-        textColorPalette.setAttribute('aria-hidden', 'false');
-
-        const offset = 10;
-        const margin = 8;
+        textColorPalette.classList.add('show'); textColorPalette.setAttribute('aria-hidden', 'false');
         const rect = textColorPalette.getBoundingClientRect();
-        const maxLeft = Math.max(margin, window.innerWidth - rect.width - margin);
-        const maxTop = Math.max(margin, window.innerHeight - rect.height - margin);
-        const left = Math.max(margin, Math.min(nextX + offset, maxLeft));
-        const top = Math.max(margin, Math.min(nextY + offset, maxTop));
-        textColorPalette.style.left = `${Math.round(left)}px`;
-        textColorPalette.style.top = `${Math.round(top)}px`;
+        textColorPalette.style.left = `${Math.round(Math.max(8, Math.min(nextX + 10, Math.max(8, window.innerWidth - rect.width - 8))))}px`;
+        textColorPalette.style.top = `${Math.round(Math.max(8, Math.min(nextY + 10, Math.max(8, window.innerHeight - rect.height - 8))))}px`;
     }
-
     function restoreActiveTextColorSelection() {
-        if (!activeTextColorRange || !activeTextColorField || !activeTextColorField.isConnected) {
-            return null;
-        }
-
+        if (!activeTextColorRange || !activeTextColorField?.isConnected) return null;
         activeTextColorField.focus();
-        const selection = window.getSelection && window.getSelection();
-        if (!selection) {
-            return null;
-        }
-        selection.removeAllRanges();
-        selection.addRange(activeTextColorRange);
-        return selection;
+        const sel = window.getSelection?.();
+        if (!sel) return null;
+        sel.removeAllRanges(); sel.addRange(activeTextColorRange);
+        return sel;
     }
-
     function cacheActiveTextColorSelection(field, clientX = null, clientY = null) {
-        if (!isEditableShotField(field)) {
-            hideTextColorPalette();
-            return;
-        }
-
-        const selection = window.getSelection && window.getSelection();
-        if (!selection || selection.rangeCount === 0 || selection.isCollapsed) {
-            hideTextColorPalette();
-            return;
-        }
-
-        const range = selection.getRangeAt(0);
-        if (!field.contains(range.commonAncestorContainer)) {
-            hideTextColorPalette();
-            return;
-        }
-
-        activeTextColorField = field;
-        activeTextColorRange = range.cloneRange();
-
+        const sel = isEditableShotField(field) ? window.getSelection?.() : null;
+        if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return hideTextColorPalette();
+        const range = sel.getRangeAt(0);
+        if (!field.contains(range.commonAncestorContainer)) return hideTextColorPalette();
+        activeTextColorField = field; activeTextColorRange = range.cloneRange();
         const rect = range.getBoundingClientRect();
-        const anchorX = Number.isFinite(clientX) ? clientX : (rect.left + (rect.width / 2));
-        const anchorY = Number.isFinite(clientY) ? clientY : rect.bottom;
-        showTextColorPaletteAt(anchorX, anchorY);
+        showTextColorPaletteAt(Number.isFinite(clientX) ? clientX : (rect.left + rect.width / 2), Number.isFinite(clientY) ? clientY : rect.bottom);
     }
-
-    function resolveDefaultTextColorValue(field) {
-        if (field?.classList?.contains('text-dialogue')) {
-            return 'var(--primary-color)';
-        }
-        return 'var(--text-main)';
-    }
-
+    const resolveDefaultTextColorValue = (field) => (field?.classList?.contains('text-dialogue') ? 'var(--primary-color)' : 'var(--text-main)');
     function applyColorToActiveSelection(colorValue) {
-        if (!colorValue) {
-            return;
-        }
-
-        const selection = restoreActiveTextColorSelection();
-        if (!selection || selection.rangeCount === 0 || selection.isCollapsed) {
-            hideTextColorPalette();
-            return;
-        }
-
-        const isDefaultColor = colorValue === DEFAULT_TEXT_COLOR_TOKEN;
-        const targetColorValue = isDefaultColor
-            ? resolveDefaultTextColorValue(activeTextColorField)
-            : colorValue;
-
+        if (!colorValue) return;
+        const sel = restoreActiveTextColorSelection();
+        if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return hideTextColorPalette();
+        const isDefault = colorValue === DEFAULT_TEXT_COLOR_TOKEN, targetColor = isDefault ? resolveDefaultTextColorValue(activeTextColorField) : colorValue;
         let applied = false;
-        if (!isDefaultColor && typeof document.execCommand === 'function') {
-            try {
-                document.execCommand('styleWithCSS', false, true);
-                applied = document.execCommand('foreColor', false, targetColorValue);
-            } catch {
-                applied = false;
-            }
+        if (!isDefault && typeof document.execCommand === 'function') {
+            try { document.execCommand('styleWithCSS', false, true); applied = document.execCommand('foreColor', false, targetColor); } catch { applied = false; }
         }
-
         if (!applied) {
-            const range = selection.getRangeAt(0);
-            const span = document.createElement('span');
-            span.style.color = targetColorValue;
-            const extracted = range.extractContents();
-            span.appendChild(extracted);
-            range.insertNode(span);
+            const range = sel.getRangeAt(0), span = document.createElement('span');
+            span.style.color = targetColor; span.appendChild(range.extractContents()); range.insertNode(span);
         }
-
-        cleanupEditableFieldMarkup(activeTextColorField);
-        autoResizeTextarea(activeTextColorField);
-        commitEditorChange('更改文字颜色');
-        hideTextColorPalette();
+        cleanupEditableFieldMarkup(activeTextColorField); autoResizeTextarea(activeTextColorField); commitEditorChange('更改文字颜色'); hideTextColorPalette();
     }
-
     TEXT_COLOR_OPTIONS.forEach((item) => {
-        const swatch = document.createElement('button');
-        swatch.type = 'button';
-        swatch.className = 'text-color-swatch';
+        const label = `应用${item.label}`, swatch = el('button', 'text-color-swatch', '', { type: 'button', title: label, 'aria-label': label });
         swatch.style.background = item.swatch || item.value;
-        swatch.title = `应用${item.label}`;
-        swatch.setAttribute('aria-label', `应用${item.label}`);
-        swatch.addEventListener('mousedown', (event) => {
-            event.preventDefault();
-            event.stopPropagation();
-            applyColorToActiveSelection(item.value);
-        });
+        swatch.addEventListener('mousedown', (e) => { e.preventDefault(); e.stopPropagation(); applyColorToActiveSelection(item.value); });
         textColorPalette.appendChild(swatch);
     });
-    textColorPalette.addEventListener('mousedown', (event) => {
-        event.preventDefault();
-        event.stopPropagation();
-    });
+    textColorPalette.addEventListener('mousedown', (e) => { e.preventDefault(); e.stopPropagation(); });
 
-    function isSceneDividerShot(item) {
-        return Boolean(item && typeof item === 'object' && item.type === 'scene-divider');
-    }
-
-    function normalizeSceneDividerLabel(value) {
-        return (value || '').replace(/\s+/g, ' ').trim();
-    }
-
-    function countStoryboardCards(items) {
-        if (!Array.isArray(items)) {
-            return 0;
-        }
-        return items.filter((item) => !isSceneDividerShot(item)).length;
-    }
-
-    function getAllSceneDividers() {
-        return Array.from(storyboardGrid.querySelectorAll('.scene-divider'));
-    }
+    const isSceneDividerShot = (item) => Boolean(item && typeof item === 'object' && item.type === 'scene-divider');
+    const normalizeSceneDividerLabel = (value) => (value || '').replace(/\s+/g, ' ').trim();
+    const countStoryboardCards = (items) => (Array.isArray(items) ? items.filter((item) => !isSceneDividerShot(item)).length : 0);
+    const getAllSceneDividers = () => Array.from(storyboardGrid.querySelectorAll('.scene-divider'));
+    const getAllShotCards = () => Array.from(storyboardGrid.querySelectorAll('.shot-card'));
 
     function getFollowingSceneCards(divider) {
         const cards = [];
-        let current = divider?.nextElementSibling || null;
-        while (current) {
-            if (current.classList.contains('scene-divider') || current.classList.contains('scene-divider-trigger')) {
-                break;
-            }
-            if (current.classList.contains('shot-card')) {
-                cards.push(current);
-            }
-            current = current.nextElementSibling;
+        for (let cur = divider?.nextElementSibling || null; cur; cur = cur.nextElementSibling) {
+            if (cur.classList.contains('scene-divider') || cur.classList.contains('scene-divider-trigger')) break;
+            if (cur.classList.contains('shot-card')) cards.push(cur);
         }
         return cards;
     }
 
-    function updateMultiSelectToggleButton() {
-        if (!multiSelectToggleBtn) {
-            return;
-        }
+    const updateMultiSelectToggleButton = () => {
+        if (!multiSelectToggleBtn) return;
         multiSelectToggleBtn.classList.toggle('is-active', isMultiSelectMode);
-        multiSelectToggleBtn.setAttribute('aria-pressed', isMultiSelectMode ? 'true' : 'false');
-    }
-
-    function hideMultiSelectPanel() {
+        multiSelectToggleBtn.setAttribute('aria-pressed', String(Boolean(isMultiSelectMode)));
+    };
+    const hideMultiSelectPanel = () => {
         multiSelectPanel.classList.remove('show');
         multiSelectPanel.setAttribute('aria-hidden', 'true');
-    }
+    };
 
     function showMultiSelectPanelAt(clientX, clientY) {
-        const fallbackX = window.innerWidth / 2;
-        const fallbackY = window.innerHeight / 2;
-        const nextX = Number.isFinite(clientX) ? clientX : (lastMultiSelectPointer?.x ?? fallbackX);
-        const nextY = Number.isFinite(clientY) ? clientY : (lastMultiSelectPointer?.y ?? fallbackY);
+        const nextX = Number.isFinite(clientX) ? clientX : (lastMultiSelectPointer?.x ?? window.innerWidth / 2);
+        const nextY = Number.isFinite(clientY) ? clientY : (lastMultiSelectPointer?.y ?? window.innerHeight / 2);
         lastMultiSelectPointer = { x: nextX, y: nextY };
-
         multiSelectPanel.classList.add('show');
         multiSelectPanel.setAttribute('aria-hidden', 'false');
-
-        const offset = 12;
-        const margin = 8;
-        const panelRect = multiSelectPanel.getBoundingClientRect();
-        const maxLeft = Math.max(margin, window.innerWidth - panelRect.width - margin);
-        const maxTop = Math.max(margin, window.innerHeight - panelRect.height - margin);
-        const left = Math.max(margin, Math.min(nextX + offset, maxLeft));
-        const top = Math.max(margin, Math.min(nextY + offset, maxTop));
-        multiSelectPanel.style.left = `${Math.round(left)}px`;
-        multiSelectPanel.style.top = `${Math.round(top)}px`;
+        const offset = 12, margin = 8, rect = multiSelectPanel.getBoundingClientRect();
+        multiSelectPanel.style.left = `${Math.round(Math.max(margin, Math.min(nextX + offset, Math.max(margin, window.innerWidth - rect.width - margin))))}px`;
+        multiSelectPanel.style.top = `${Math.round(Math.max(margin, Math.min(nextY + offset, Math.max(margin, window.innerHeight - rect.height - margin))))}px`;
     }
 
     function getSceneSegments() {
-        const trigger = ensureSceneDividerTrigger();
-        const items = Array.from(storyboardGrid.children).filter((item) => item !== trigger);
-        const hasDivider = items.some((item) => item.classList.contains('scene-divider'));
-        if (!hasDivider) {
-            return [{
-                index: 0,
-                divider: null,
-                label: '第1场',
-                cards: items.filter((item) => item.classList.contains('shot-card'))
-            }];
+        const trigger = ensureSceneDividerTrigger(), items = Array.from(storyboardGrid.children).filter((item) => item !== trigger);
+        if (!items.some((item) => item.classList.contains('scene-divider'))) {
+            return [{ index: 0, divider: null, label: '第1场', cards: items.filter((item) => item.classList.contains('shot-card')) }];
         }
-
         const segments = [];
-        let currentSegment = null;
+        let current = null;
+        const pushSegment = (divider, rawLabel = '') => { current = { index: segments.length, divider, label: rawLabel || `第${segments.length + 1}场`, cards: [] }; segments.push(current); };
         items.forEach((item) => {
-            if (item.classList.contains('scene-divider')) {
-                const rawLabel = normalizeSceneDividerLabel(item.querySelector('.scene-divider-label-text')?.textContent || '');
-                currentSegment = {
-                    index: segments.length,
-                    divider: item,
-                    label: rawLabel || `第${segments.length + 1}场`,
-                    cards: []
-                };
-                segments.push(currentSegment);
-                return;
-            }
-            if (!item.classList.contains('shot-card')) {
-                return;
-            }
-            if (!currentSegment) {
-                currentSegment = {
-                    index: segments.length,
-                    divider: null,
-                    label: `第${segments.length + 1}场`,
-                    cards: []
-                };
-                segments.push(currentSegment);
-            }
-            currentSegment.cards.push(item);
+            if (item.classList.contains('scene-divider')) pushSegment(item, normalizeSceneDividerLabel(item.querySelector('.scene-divider-label-text')?.textContent || ''));
+            else if (item.classList.contains('shot-card')) { if (!current) pushSegment(null); current.cards.push(item); }
         });
-
-        if (segments.length === 0) {
-            return [{
-                index: 0,
-                divider: null,
-                label: '第1场',
-                cards: []
-            }];
-        }
-        return segments;
+        return segments.length > 0 ? segments : [{ index: 0, divider: null, label: '第1场', cards: [] }];
     }
-
-    function getSceneSegmentDisplayLabel(segment) {
-        const normalized = normalizeSceneDividerLabel(segment?.label || '');
-        if (normalized) {
-            return normalized;
-        }
-        const fallbackIndex = Number.isInteger(segment?.index) ? segment.index + 1 : 1;
-        return `第${fallbackIndex}场`;
-    }
-
+    const getSceneSegmentDisplayLabel = (segment) => normalizeSceneDividerLabel(segment?.label || '') || `第${Number.isInteger(segment?.index) ? segment.index + 1 : 1}场`;
     function getSceneSegmentStartElement(segment) {
-        if (!segment || typeof segment !== 'object') {
-            return null;
-        }
-        if (segment.divider && segment.divider.isConnected) {
-            return segment.divider;
-        }
-
-        const cards = Array.isArray(segment.cards) ? segment.cards : [];
-        const firstVisibleCard = cards.find((card) => (
-            card
-            && card.isConnected
-            && card.classList.contains('shot-card')
-            && !card.classList.contains('scene-collapsed-hidden')
-        ));
-        if (firstVisibleCard) {
-            return firstVisibleCard;
-        }
-        return cards.find((card) => card && card.isConnected && card.classList.contains('shot-card')) || null;
+        if (!segment || typeof segment !== 'object') return null;
+        if (segment.divider?.isConnected) return segment.divider;
+        const cards = Array.isArray(segment.cards) ? segment.cards : [], ok = (c) => c?.isConnected && c.classList.contains('shot-card');
+        return cards.find((c) => ok(c) && !c.classList.contains('scene-collapsed-hidden')) || cards.find(ok) || null;
     }
-
     function resolveCurrentSceneSegment(segments) {
-        const sceneSegments = Array.isArray(segments) && segments.length > 0
-            ? segments
-            : getSceneSegments();
-        if (sceneSegments.length === 0) {
-            return null;
-        }
-
-        const anchorY = projectHeader
-            ? projectHeader.getBoundingClientRect().bottom + 8
-            : 0;
-        let activeSegment = sceneSegments[0];
-        let firstSegmentWithStart = null;
-        let hasMatchedAnchor = false;
-
-        sceneSegments.forEach((segment) => {
+        const list = Array.isArray(segments) && segments.length > 0 ? segments : getSceneSegments();
+        if (list.length === 0) return null;
+        const anchorY = projectHeader ? projectHeader.getBoundingClientRect().bottom + 8 : 0;
+        let active = list[0], firstWithStart = null, matched = false;
+        list.forEach((segment) => {
             const startEl = getSceneSegmentStartElement(segment);
-            if (!startEl) {
-                return;
-            }
-            if (!firstSegmentWithStart) {
-                firstSegmentWithStart = segment;
-            }
-            if (startEl.getBoundingClientRect().top <= anchorY) {
-                activeSegment = segment;
-                hasMatchedAnchor = true;
-            }
+            if (!startEl) return;
+            if (!firstWithStart) firstWithStart = segment;
+            if (startEl.getBoundingClientRect().top <= anchorY) { active = segment; matched = true; }
         });
-
-        if (hasMatchedAnchor) {
-            return activeSegment;
-        }
-        return firstSegmentWithStart || activeSegment;
+        return matched ? active : (firstWithStart || active);
     }
-
     function syncSceneHeaderInputByViewport() {
-        if (!sceneInput || editorView.classList.contains('hidden')) {
-            return;
-        }
-        const segments = getSceneSegments();
-        const activeSegment = resolveCurrentSceneSegment(segments);
-        const nextLabel = getSceneSegmentDisplayLabel(activeSegment);
-        if (sceneInput.value !== nextLabel) {
-            sceneInput.value = nextLabel;
-        }
+        if (!sceneInput || editorView.classList.contains('hidden')) return;
+        const nextLabel = getSceneSegmentDisplayLabel(resolveCurrentSceneSegment(getSceneSegments()));
+        if (sceneInput.value !== nextLabel) sceneInput.value = nextLabel;
         syncMobileSceneJump();
     }
-
     function scheduleSyncSceneHeaderInputByViewport() {
-        if (pendingSceneHeaderSyncRaf) {
-            cancelAnimationFrame(pendingSceneHeaderSyncRaf);
-        }
-        pendingSceneHeaderSyncRaf = requestAnimationFrame(() => {
-            pendingSceneHeaderSyncRaf = null;
-            syncSceneHeaderInputByViewport();
+        if (pendingSceneHeaderSyncRaf) cancelAnimationFrame(pendingSceneHeaderSyncRaf);
+        pendingSceneHeaderSyncRaf = requestAnimationFrame(() => { pendingSceneHeaderSyncRaf = null; syncSceneHeaderInputByViewport(); });
+    }
+
+    const getSceneIndexForCard = (card, segments) => segments.findIndex((seg) => seg.cards.includes(card));
+    const getSelectedShotCardsInDomOrder = () => Array.from(storyboardGrid.querySelectorAll('.shot-card.multi-selected'));
+    const normalizeShotUnitId = (value) => (typeof value === 'string' ? value.trim() : '');
+    const getShotCardUnitId = (card) => normalizeShotUnitId(card?.dataset?.shotUnitId);
+    const isShotCardGrouped = (card) => Boolean(card?.classList?.contains('shot-grouped'));
+    const SHOT_GROUP_FRAME_BORDER_WIDTH = 1.5;
+
+    function groupEntriesIntoRows(entries, rowTolerance = 3) {
+        if (entries.length === 0) return [];
+        const rows = [];
+        entries.forEach((entry) => {
+            let row = rows.find((c) => Math.abs(c.top - entry.top) <= rowTolerance);
+            if (!row) rows.push((row = { top: entry.top, entries: [] }));
+            row.entries.push(entry);
+        });
+        rows.sort((a, b) => a.top - b.top);
+        return rows.map((row) => {
+            row.entries.sort((a, b) => a.left - b.left);
+            return {
+                left: Math.min(...row.entries.map((e) => e.left)),
+                top: Math.min(...row.entries.map((e) => e.top)),
+                right: Math.max(...row.entries.map((e) => e.right)),
+                bottom: Math.max(...row.entries.map((e) => e.bottom)),
+                entries: row.entries,
+                cards: row.entries.map((e) => e.card)
+            };
         });
     }
 
-    function getSceneIndexForCard(card, segments) {
-        for (let i = 0; i < segments.length; i += 1) {
-            if (segments[i].cards.includes(card)) {
-                return i;
-            }
-        }
-        return -1;
-    }
-
-    function getSelectedShotCardsInDomOrder() {
-        return Array.from(storyboardGrid.querySelectorAll('.shot-card.multi-selected'));
-    }
-
-    function normalizeShotUnitId(value) {
-        return typeof value === 'string' ? value.trim() : '';
-    }
-
-    function getShotCardUnitId(card) {
-        return normalizeShotUnitId(card?.dataset?.shotUnitId);
-    }
-
-    function isShotCardGrouped(card) {
-        return Boolean(card?.classList?.contains('shot-grouped'));
-    }
-
-    // 外框描边宽度：与 CSS 里 .shot-group-frame-seg 的 border-width 保持一致
-    const SHOT_GROUP_FRAME_BORDER_WIDTH = 1.5;
-
-    // 按行把组内的卡片切成一段段，每段一个外框；卡片换行时断成两段。
-    // 用 getBoundingClientRect 而不是 offsetLeft/offsetWidth：后两者是整数，
-    // 卡片在网格里常带小数坐标，取整会让外框偏出 0.5~1px（边框被卡片盖住或露缝）
+    // 用 getBoundingClientRect 而不是 offsetLeft/offsetWidth：卡片在网格里常带小数坐标，取整会让外框偏出 0.5~1px
     function buildShotGroupRows(cards, originRect) {
         const visibleEntries = cards
             .filter((card) => card && card.offsetParent !== null)
             .map((card) => {
                 const rect = card.getBoundingClientRect();
-                return {
-                    card,
-                    left: rect.left - originRect.left,
-                    top: rect.top - originRect.top,
-                    right: rect.right - originRect.left,
-                    bottom: rect.bottom - originRect.top
-                };
+                return { card, left: rect.left - originRect.left, top: rect.top - originRect.top, right: rect.right - originRect.left, bottom: rect.bottom - originRect.top };
             })
-            .sort((left, right) => left.top - right.top || left.left - right.left);
-        if (visibleEntries.length === 0) {
-            return [];
-        }
-
-        const rowTolerance = 3;
-        const rows = [];
-        visibleEntries.forEach((entry) => {
-            let row = rows.find((candidate) => Math.abs(candidate.top - entry.top) <= rowTolerance);
-            if (!row) {
-                row = { top: entry.top, entries: [] };
-                rows.push(row);
-            }
-            row.entries.push(entry);
-        });
-        rows.sort((left, right) => left.top - right.top);
-
-        return rows.map((row) => {
-            row.entries.sort((left, right) => left.left - right.left);
-            return {
-                left: Math.min(...row.entries.map((entry) => entry.left)),
-                top: Math.min(...row.entries.map((entry) => entry.top)),
-                right: Math.max(...row.entries.map((entry) => entry.right)),
-                bottom: Math.max(...row.entries.map((entry) => entry.bottom)),
-                entries: row.entries,
-                cards: row.entries.map((entry) => entry.card)
-            };
-        });
+            .sort((a, b) => a.top - b.top || a.left - b.left);
+        return groupEntriesIntoRows(visibleEntries);
     }
 
     // 组里换行时，行尾卡片右侧、下一行首卡左侧各伸出一条斜线带，标记"这组还在继续"
     function buildShotGroupWrapBands(rows, borderWidth, fallbackGap = 20) {
-        if (rows.length < 2) {
-            return [];
-        }
+        if (rows.length < 2) return [];
         const rowGaps = [];
         rows.forEach((row) => {
-            for (let index = 1; index < row.entries.length; index += 1) {
-                const gapWidth = row.entries[index].left - row.entries[index - 1].right;
-                if (gapWidth > 0) {
-                    rowGaps.push(gapWidth);
-                }
+            for (let i = 1; i < row.entries.length; i += 1) {
+                const gapWidth = row.entries[i].left - row.entries[i - 1].right;
+                if (gapWidth > 0) rowGaps.push(gapWidth);
             }
         });
-        const columnGap = rowGaps.length > 0 ? Math.min(...rowGaps) : fallbackGap;
-        const bandWidth = Math.max(4, Math.round(columnGap / 2));
-
+        const bandWidth = Math.max(4, Math.round((rowGaps.length > 0 ? Math.min(...rowGaps) : fallbackGap) / 2));
         const bands = [];
-        for (let index = 1; index < rows.length; index += 1) {
-            const previousRow = rows[index - 1];
-            const currentRow = rows[index];
-            const lastEntry = previousRow.entries[previousRow.entries.length - 1];
-            const firstEntry = currentRow.entries[0];
-            // 高度取外框的上下边界，正好把那一侧的边框盖住，看起来像外框"流出去"
-            bands.push({
-                left: lastEntry.right,
-                top: previousRow.top - borderWidth,
-                right: lastEntry.right + bandWidth,
-                bottom: previousRow.bottom + borderWidth
-            });
-            bands.push({
-                left: firstEntry.left - bandWidth,
-                top: currentRow.top - borderWidth,
-                right: firstEntry.left,
-                bottom: currentRow.bottom + borderWidth
-            });
+        for (let i = 1; i < rows.length; i += 1) {
+            const prev = rows[i - 1], curr = rows[i];
+            const lastEntry = prev.entries[prev.entries.length - 1], firstEntry = curr.entries[0];
+            bands.push({ left: lastEntry.right, top: prev.top - borderWidth, right: lastEntry.right + bandWidth, bottom: prev.bottom + borderWidth });
+            bands.push({ left: firstEntry.left - bandWidth, top: curr.top - borderWidth, right: firstEntry.left, bottom: curr.bottom + borderWidth });
         }
         return bands;
     }
 
+    function applyBoxRect(node, left, top, width, height) {
+        Object.assign(node.style, { left: `${left}px`, top: `${top}px`, width: `${width}px`, height: `${height}px` });
+    }
+
     function renderShotGroupFrames(grid) {
-        if (!grid) {
-            return;
-        }
+        if (!grid) return;
         grid.querySelectorAll(':scope > .shot-group-frame-layer').forEach((layer) => layer.remove());
         grid.querySelectorAll(':scope > .shot-card').forEach((card) => {
             card.classList.remove('is-group-first', 'is-group-edge-start', 'is-group-edge-end', 'is-group-hovered');
         });
-
         const cardsByUnitId = new Map();
         grid.querySelectorAll(':scope > .shot-card.shot-grouped').forEach((card) => {
             const shotUnitId = getShotCardUnitId(card);
-            if (!shotUnitId) {
-                return;
-            }
-            if (!cardsByUnitId.has(shotUnitId)) {
-                cardsByUnitId.set(shotUnitId, []);
-            }
+            if (!shotUnitId) return;
+            if (!cardsByUnitId.has(shotUnitId)) cardsByUnitId.set(shotUnitId, []);
             const unitCards = cardsByUnitId.get(shotUnitId);
             unitCards.push(card);
-            // 必须在测量（buildShotGroupRows）之前恢复 is-group-first：
-            // 手机端非首卡顶栏被 CSS 隐藏，若测量时首卡状态未就位，顶栏高度会算错
+            // 必须在测量（buildShotGroupRows）之前恢复 is-group-first：手机端非首卡顶栏被 CSS 隐藏
             card.classList.toggle('is-group-first', unitCards.length === 1);
         });
-        if (cardsByUnitId.size === 0) {
-            return;
-        }
+        if (cardsByUnitId.size === 0) return;
 
-        // 打组卡片尺寸监听：字体/图片加载完成后外框高度自动重算，避免滞后
         if (shotGroupResizeObserver) {
             shotGroupObservedCards.forEach((card) => {
-                if (!card.isConnected) {
-                    shotGroupResizeObserver.unobserve(card);
-                    shotGroupObservedCards.delete(card);
-                }
+                if (!card.isConnected) { shotGroupResizeObserver.unobserve(card); shotGroupObservedCards.delete(card); }
             });
             cardsByUnitId.forEach((cards) => cards.forEach((card) => {
-                if (!shotGroupObservedCards.has(card)) {
-                    shotGroupObservedCards.add(card);
-                    shotGroupResizeObserver.observe(card);
-                }
+                if (!shotGroupObservedCards.has(card)) { shotGroupObservedCards.add(card); shotGroupResizeObserver.observe(card); }
             }));
         }
 
-        const layer = document.createElement('div');
-        layer.classList.add('shot-group-frame-layer');
-        layer.setAttribute('aria-hidden', 'true');
-        // 先把图层挂上去，才能用它的 rect 作为坐标原点（= 网格内容区左上角）
+        const layer = el('div', 'shot-group-frame-layer', '', { 'aria-hidden': 'true' });
         grid.insertBefore(layer, grid.firstChild);
         const originRect = layer.getBoundingClientRect();
-
-        // 上面已经把 is-group-hovered 清掉，此时量到的是卡片静止位置；
-        // 否则悬停时卡片带 translate(-1px,-1px)，外框会被量偏
         const rowsByUnitId = new Map();
-        cardsByUnitId.forEach((cards, shotUnitId) => {
-            rowsByUnitId.set(shotUnitId, buildShotGroupRows(cards, originRect));
-        });
+        cardsByUnitId.forEach((cards, id) => rowsByUnitId.set(id, buildShotGroupRows(cards, originRect)));
 
+        const bw = SHOT_GROUP_FRAME_BORDER_WIDTH;
+        const appendFrameSeg = (body, shotUnitId, left, top, right, bottom) => {
+            const frame = el('div', 'shot-group-frame-seg', '', { 'data-shot-unit-id': shotUnitId });
+            applyBoxRect(frame, left - bw, top - bw, right - left + bw * 2, bottom - top + bw * 2);
+            body.appendChild(frame);
+        };
         cardsByUnitId.forEach((cards, shotUnitId) => {
-            const isHovered = !grid.classList.contains('is-multi-select')
-                && !grid.classList.contains('is-sorting')
+            const isHovered = !grid.classList.contains('is-multi-select') && !grid.classList.contains('is-sorting')
                 && (hoveredShotUnitId === shotUnitId || cards.some((card) => card.matches(':hover')));
             cards.forEach((card) => card.classList.toggle('is-group-hovered', isHovered));
-
             const rows = rowsByUnitId.get(shotUnitId) || [];
-            if (rows.length === 0) {
-                return;
-            }
-
-            const body = document.createElement('div');
-            body.classList.add('shot-group-frame-body');
-            body.classList.toggle('is-hovered', isHovered);
-            body.dataset.shotUnitId = shotUnitId;
-
+            if (rows.length === 0) return;
+            const body = el('div', `shot-group-frame-body${isHovered ? ' is-hovered' : ''}`, '', { 'data-shot-unit-id': shotUnitId });
             if (isMobileView) {
-                // 手机单列：整组垂直合并成一个外框，斜线背景自然填满卡片间隙；
-                // 不绘制左右伸出的斜线带，避免窄屏横向溢出
-                const firstRow = rows[0];
-                const lastRow = rows[rows.length - 1];
-                const left = Math.min(...rows.map((row) => row.left));
-                const right = Math.max(...rows.map((row) => row.right));
+                const firstRow = rows[0], lastRow = rows[rows.length - 1];
                 firstRow.cards[0].classList.add('is-group-edge-start');
-                const lastRowCards = lastRow.cards;
-                lastRowCards[lastRowCards.length - 1].classList.add('is-group-edge-end');
-                const frame = document.createElement('div');
-                frame.classList.add('shot-group-frame-seg');
-                frame.dataset.shotUnitId = shotUnitId;
-                frame.style.left = `${left - SHOT_GROUP_FRAME_BORDER_WIDTH}px`;
-                frame.style.top = `${firstRow.top - SHOT_GROUP_FRAME_BORDER_WIDTH}px`;
-                frame.style.width = `${right - left + SHOT_GROUP_FRAME_BORDER_WIDTH * 2}px`;
-                frame.style.height = `${lastRow.bottom - firstRow.top + SHOT_GROUP_FRAME_BORDER_WIDTH * 2}px`;
-                body.appendChild(frame);
+                lastRow.cards[lastRow.cards.length - 1].classList.add('is-group-edge-end');
+                appendFrameSeg(body, shotUnitId, Math.min(...rows.map((r) => r.left)), firstRow.top, Math.max(...rows.map((r) => r.right)), lastRow.bottom);
                 layer.appendChild(body);
                 return;
             }
-
             rows.forEach((row) => {
-                // 每段首尾卡片的圆角比外框外沿小一个描边宽度，正好贴住边框内沿
                 row.cards[0].classList.add('is-group-edge-start');
                 row.cards[row.cards.length - 1].classList.add('is-group-edge-end');
-
-                // 外框用普通 div + CSS 边框：和卡片自己的边框同一套渲染，粗细、圆角都不会有偏差
-                const frame = document.createElement('div');
-                frame.classList.add('shot-group-frame-seg');
-                frame.dataset.shotUnitId = shotUnitId;
-                frame.style.left = `${row.left - SHOT_GROUP_FRAME_BORDER_WIDTH}px`;
-                frame.style.top = `${row.top - SHOT_GROUP_FRAME_BORDER_WIDTH}px`;
-                frame.style.width = `${row.right - row.left + SHOT_GROUP_FRAME_BORDER_WIDTH * 2}px`;
-                frame.style.height = `${row.bottom - row.top + SHOT_GROUP_FRAME_BORDER_WIDTH * 2}px`;
-                body.appendChild(frame);
+                appendFrameSeg(body, shotUnitId, row.left, row.top, row.right, row.bottom);
             });
-
-            // 换行处的斜线带最后画，压在外框线上，像外框顺着这一侧继续出去
-            buildShotGroupWrapBands(rows, SHOT_GROUP_FRAME_BORDER_WIDTH).forEach((band) => {
-                const bandEl = document.createElement('div');
-                bandEl.classList.add('shot-group-wrap-band');
-                bandEl.setAttribute('aria-hidden', 'true');
-                bandEl.style.left = `${band.left}px`;
-                bandEl.style.top = `${band.top}px`;
-                bandEl.style.width = `${band.right - band.left}px`;
-                bandEl.style.height = `${band.bottom - band.top}px`;
+            buildShotGroupWrapBands(rows, bw).forEach((band) => {
+                const bandEl = el('div', 'shot-group-wrap-band', '', { 'aria-hidden': 'true' });
+                applyBoxRect(bandEl, band.left, band.top, band.right - band.left, band.bottom - band.top);
                 body.appendChild(bandEl);
             });
-
             layer.appendChild(body);
         });
     }
 
     function scheduleSyncShotGroupFrames() {
-        if (pendingShotGroupFrameRaf) {
-            cancelAnimationFrame(pendingShotGroupFrameRaf);
-        }
-        pendingShotGroupFrameRaf = requestAnimationFrame(() => {
-            pendingShotGroupFrameRaf = null;
-            renderShotGroupFrames(storyboardGrid);
-        });
+        if (pendingShotGroupFrameRaf) cancelAnimationFrame(pendingShotGroupFrameRaf);
+        pendingShotGroupFrameRaf = requestAnimationFrame(() => { pendingShotGroupFrameRaf = null; renderShotGroupFrames(storyboardGrid); });
         scheduleSyncCardInsertTriggers();
     }
 
-    // 打组卡片尺寸变化（字体 / 图片加载）时重算外框；已观察过的卡不重复观察，
-    // 避免每次重渲染都触发 ResizeObserver 初始回调造成死循环
-    const shotGroupResizeObserver = typeof ResizeObserver === 'function'
-        ? new ResizeObserver(() => scheduleSyncShotGroupFrames())
-        : null;
+    const shotGroupResizeObserver = typeof ResizeObserver === 'function' ? new ResizeObserver(() => scheduleSyncShotGroupFrames()) : null;
     const shotGroupObservedCards = new Set();
-    if (document.fonts?.ready) {
-        document.fonts.ready.then(() => scheduleSyncShotGroupFrames()).catch(() => {});
-    }
+    if (document.fonts?.ready) document.fonts.ready.then(() => scheduleSyncShotGroupFrames()).catch(() => {});
 
     const CARD_INSERT_TRIGGER_SIZE = 18;
     const CARD_INSERT_TRIGGER_PADDING = 2;
     const cardInsertSerials = new WeakMap();
+    const cardInsertTriggerAnchors = new WeakMap();
     let cardInsertSerialSeed = 0;
 
-    function getCardInsertSerial(card) {
-        let serial = cardInsertSerials.get(card);
-        if (!serial) {
-            cardInsertSerialSeed += 1;
-            serial = cardInsertSerialSeed;
-            cardInsertSerials.set(card, serial);
-        }
+    function getCardInsertSerial(node) {
+        let serial = cardInsertSerials.get(node);
+        if (!serial) cardInsertSerials.set(node, (serial = ++cardInsertSerialSeed));
         return serial;
     }
-
     function ensureCardInsertLayer() {
-        if (cardInsertLayer && cardInsertLayer.isConnected && cardInsertLayer.parentElement === storyboardGrid) {
-            return cardInsertLayer;
-        }
-        const layer = document.createElement('div');
-        layer.className = 'card-insert-layer';
+        if (cardInsertLayer?.isConnected && cardInsertLayer.parentElement === storyboardGrid) return cardInsertLayer;
+        const layer = el('div', 'card-insert-layer');
         layer.addEventListener('click', handleCardInsertTriggerClick);
         storyboardGrid.insertBefore(layer, storyboardGrid.firstChild);
-        cardInsertLayer = layer;
-        return layer;
+        return (cardInsertLayer = layer);
     }
-
     function buildCardInsertTriggers() {
-        const domCards = Array.from(storyboardGrid.children)
-            .filter((item) => item.classList.contains('shot-card'));
-        const visibleEntries = domCards
-            .map((card, domIndex) => ({ card, domIndex }))
-            .filter(({ card }) => card.offsetParent !== null)
-            .map(({ card, domIndex }) => ({
-                card,
-                domIndex,
-                left: card.offsetLeft,
-                top: card.offsetTop,
-                right: card.offsetLeft + card.offsetWidth,
-                bottom: card.offsetTop + card.offsetHeight
-            }))
-            .sort((left, right) => left.top - right.top || left.left - right.left);
-        if (visibleEntries.length === 0) {
-            return { triggers: [], signature: '' };
-        }
-
-        const rowTolerance = 3;
-        const rows = [];
-        visibleEntries.forEach((entry) => {
-            let row = rows.find((candidate) => Math.abs(candidate.top - entry.top) <= rowTolerance);
-            if (!row) {
-                row = { entries: [] };
-                rows.push(row);
-            }
-            row.entries.push(entry);
-        });
-        rows.sort((left, right) => left.entries[0].top - right.entries[0].top);
-        rows.forEach((row) => {
-            row.entries.sort((left, right) => left.left - right.left);
-            row.top = Math.min(...row.entries.map((entry) => entry.top));
-            row.bottom = Math.max(...row.entries.map((entry) => entry.bottom));
-            row.left = row.entries[0].left;
-            row.right = row.entries[row.entries.length - 1].right;
-        });
-
-        const columnGap = Number.parseFloat(window.getComputedStyle(storyboardGrid).columnGap) || 20;
-        const zoneWidth = columnGap + CARD_INSERT_TRIGGER_PADDING;
-        const triggers = [];
-
-        rows.forEach((row, rowIndex) => {
-            const zoneTop = row.top;
-            const zoneHeight = Math.max(row.bottom - row.top, CARD_INSERT_TRIGGER_SIZE);
-            row.entries.forEach((entry, entryIndex) => {
-                // 行首卡片用自身左侧的空隙，其余卡片用与前一张卡片之间的空隙
-                const centerX = entryIndex === 0
-                    ? row.left - columnGap / 2
-                    : (row.entries[entryIndex - 1].right + entry.left) / 2;
-                triggers.push({
-                    anchorCardIndex: entry.domIndex,
-                    left: centerX - zoneWidth / 2,
-                    top: zoneTop,
-                    width: zoneWidth,
-                    height: zoneHeight
+        const segments = getSceneSegments(), columnGap = Number.parseFloat(window.getComputedStyle(storyboardGrid).columnGap) || 20;
+        const zoneWidth = columnGap + CARD_INSERT_TRIGGER_PADDING, triggers = [];
+        segments.forEach((segment, segmentIndex) => {
+            // 按场独立排布触发点，避免场末 trailing + 错锚定到下一场（scene-divider 之后）的首卡
+            const nextSceneDivider = segments[segmentIndex + 1]?.divider || null;
+            const visibleEntries = segment.cards.filter((c) => c.offsetParent !== null).map((c) => ({
+                card: c, left: c.offsetLeft, top: c.offsetTop, right: c.offsetLeft + c.offsetWidth, bottom: c.offsetTop + c.offsetHeight
+            })).sort((a, b) => a.top - b.top || a.left - b.left);
+            groupEntriesIntoRows(visibleEntries).forEach((row, rowIndex, rows) => {
+                const height = Math.max(row.bottom - row.top, CARD_INSERT_TRIGGER_SIZE);
+                row.entries.forEach((entry, i) => {
+                    const centerX = i === 0 ? row.left - columnGap / 2 : (row.entries[i - 1].right + entry.left) / 2;
+                    triggers.push({ anchorNode: entry.card, left: centerX - zoneWidth / 2, top: row.top, width: zoneWidth, height });
                 });
-            });
-
-            // 行末卡片右侧的加号与下一行行首的加号指向同一个插入位置
-            const nextRow = rows[rowIndex + 1] || null;
-            const trailingCenterX = row.right + columnGap / 2;
-            triggers.push({
-                anchorCardIndex: nextRow ? nextRow.entries[0].domIndex : null,
-                left: trailingCenterX - zoneWidth / 2,
-                top: zoneTop,
-                width: zoneWidth,
-                height: zoneHeight
+                const nextRow = rows[rowIndex + 1] || null;
+                triggers.push({ anchorNode: nextRow ? nextRow.entries[0].card : nextSceneDivider, left: row.right + columnGap / 2 - zoneWidth / 2, top: row.top, width: zoneWidth, height });
             });
         });
-
-        const signature = triggers
-            .map((trigger) => [
-                trigger.anchorCardIndex === null
-                    ? 'end'
-                    : getCardInsertSerial(domCards[trigger.anchorCardIndex]),
-                Math.round(trigger.left),
-                Math.round(trigger.top),
-                Math.round(trigger.width),
-                Math.round(trigger.height)
-            ].join(':'))
-            .join('|');
+        const signature = triggers.map((t) => `${t.anchorNode ? getCardInsertSerial(t.anchorNode) : 'end'}:${Math.round(t.left)}:${Math.round(t.top)}:${Math.round(t.width)}:${Math.round(t.height)}`).join('|');
         return { triggers, signature };
     }
-
     function createCardInsertTriggerElement(trigger) {
-        const button = document.createElement('button');
-        button.type = 'button';
-        button.className = 'card-insert-trigger';
+        const button = el('button', 'card-insert-trigger', '', { type: 'button', tabindex: '-1', 'aria-label': '在此处新增分镜' });
         button.disabled = editorReadOnly;
-        button.tabIndex = -1;
-        button.setAttribute('aria-label', '在此处新增分镜');
-        button.dataset.anchorCardIndex = trigger.anchorCardIndex === null ? '' : String(trigger.anchorCardIndex);
-        button.style.left = `${Math.round(trigger.left)}px`;
-        button.style.top = `${Math.round(trigger.top)}px`;
-        button.style.width = `${Math.round(trigger.width)}px`;
-        button.style.height = `${Math.round(trigger.height)}px`;
-        button.innerHTML = '<span class="card-insert-trigger-dot" aria-hidden="true">'
-            + '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"'
-            + '><path d="M12 4.5v15M4.5 12h15" /></svg></span>';
+        cardInsertTriggerAnchors.set(button, trigger.anchorNode || null);
+        applyBoxRect(button, Math.round(trigger.left), Math.round(trigger.top), Math.round(trigger.width), Math.round(trigger.height));
+        button.innerHTML = '<span class="card-insert-trigger-dot" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 4.5v15M4.5 12h15" /></svg></span>';
         return button;
     }
-
     function renderCardInsertTriggers() {
-        if (!storyboardGrid) {
-            return;
-        }
-        const layer = ensureCardInsertLayer();
-        const { triggers, signature } = buildCardInsertTriggers();
-        if (layer.dataset.signature === signature) {
-            return;
-        }
+        if (!storyboardGrid) return;
+        const layer = ensureCardInsertLayer(), { triggers, signature } = buildCardInsertTriggers();
+        if (layer.dataset.signature === signature) return;
         layer.dataset.signature = signature;
-        const fragment = document.createDocumentFragment();
-        triggers.forEach((trigger) => {
-            fragment.appendChild(createCardInsertTriggerElement(trigger));
-        });
-        layer.replaceChildren(fragment);
+        layer.replaceChildren(...triggers.map(createCardInsertTriggerElement));
     }
-
     function scheduleSyncCardInsertTriggers() {
-        if (pendingCardInsertRaf) {
-            cancelAnimationFrame(pendingCardInsertRaf);
-        }
-        pendingCardInsertRaf = requestAnimationFrame(() => {
-            pendingCardInsertRaf = null;
-            renderCardInsertTriggers();
-        });
+        if (pendingCardInsertRaf) cancelAnimationFrame(pendingCardInsertRaf);
+        pendingCardInsertRaf = requestAnimationFrame(() => { pendingCardInsertRaf = null; renderCardInsertTriggers(); });
     }
-
     function insertShotBeforeCard(anchorCard) {
-        if (editorReadOnly || isMultiSelectMode) {
-            return;
-        }
-        const beforeNode = anchorCard
-            && anchorCard.isConnected
-            && anchorCard.parentElement === storyboardGrid
-            ? anchorCard
-            : null;
-        if (anchorCard && !beforeNode) {
-            scheduleSyncCardInsertTriggers();
-            return;
-        }
-        const newCard = addShot(true, null, { beforeNode, historyLabel: '插入分镜' });
-        newCard?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        if (editorReadOnly || isMultiSelectMode) return;
+        const beforeNode = anchorCard?.isConnected && anchorCard.parentElement === storyboardGrid ? anchorCard : null;
+        if (anchorCard && !beforeNode) return scheduleSyncCardInsertTriggers();
+        addShot(true, null, { beforeNode, historyLabel: '插入分镜' })?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
     }
-
     function handleCardInsertTriggerClick(event) {
-        const trigger = event.target instanceof Element
-            ? event.target.closest('.card-insert-trigger')
-            : null;
-        if (!trigger || trigger.parentElement !== cardInsertLayer) {
-            return;
-        }
+        const trigger = event.target instanceof Element ? event.target.closest('.card-insert-trigger') : null;
+        if (!trigger || trigger.parentElement !== cardInsertLayer) return;
         event.preventDefault();
-        const anchorCardIndex = trigger.dataset.anchorCardIndex || '';
-        const anchorCard = anchorCardIndex === ''
-            ? null
-            : (Array.from(storyboardGrid.children)
-                .filter((item) => item.classList.contains('shot-card'))[Number(anchorCardIndex)] || null);
-        insertShotBeforeCard(anchorCard);
+        insertShotBeforeCard(cardInsertTriggerAnchors.get(trigger) || null);
     }
 
     function getShotGroupUnitIdFromPointerTarget(target) {
-        if (!(target instanceof Element)) {
-            return '';
-        }
+        if (!(target instanceof Element)) return '';
         const card = target.closest('.shot-card.shot-grouped');
-        if (card?.parentElement === storyboardGrid) {
-            return getShotCardUnitId(card);
-        }
-        const groupElement = target.closest('.shot-group-frame-layer [data-shot-unit-id]');
-        return normalizeShotUnitId(groupElement?.dataset.shotUnitId);
+        if (card?.parentElement === storyboardGrid) return getShotCardUnitId(card);
+        return normalizeShotUnitId(target.closest('.shot-group-frame-layer [data-shot-unit-id]')?.dataset.shotUnitId);
     }
 
     function setShotGroupHoverState(shotUnitId, isHovered) {
         const normalizedUnitId = normalizeShotUnitId(shotUnitId);
-        if (!normalizedUnitId) {
-            return;
-        }
-        const shouldHover = Boolean(isHovered)
-            && !storyboardGrid.classList.contains('is-multi-select')
-            && !storyboardGrid.classList.contains('is-sorting');
-        if (shouldHover) {
-            hoveredShotUnitId = normalizedUnitId;
-        } else if (hoveredShotUnitId === normalizedUnitId) {
-            hoveredShotUnitId = '';
-        }
+        if (!normalizedUnitId) return;
+        const shouldHover = Boolean(isHovered) && !storyboardGrid.classList.contains('is-multi-select') && !storyboardGrid.classList.contains('is-sorting');
+        if (shouldHover) hoveredShotUnitId = normalizedUnitId;
+        else if (hoveredShotUnitId === normalizedUnitId) hoveredShotUnitId = '';
         storyboardGrid.querySelectorAll(':scope > .shot-card.shot-grouped').forEach((card) => {
-            if (getShotCardUnitId(card) === normalizedUnitId) {
-                card.classList.toggle('is-group-hovered', shouldHover);
-            }
+            if (getShotCardUnitId(card) === normalizedUnitId) card.classList.toggle('is-group-hovered', shouldHover);
         });
-        storyboardGrid.querySelectorAll(':scope > .shot-group-frame-layer [data-shot-unit-id]')
-            .forEach((groupElement) => {
-                if (normalizeShotUnitId(groupElement.dataset.shotUnitId) === normalizedUnitId) {
-                    groupElement.classList.toggle('is-hovered', shouldHover);
-                }
-            });
+        storyboardGrid.querySelectorAll(':scope > .shot-group-frame-layer [data-shot-unit-id]').forEach((groupEl) => {
+            if (normalizeShotUnitId(groupEl.dataset.shotUnitId) === normalizedUnitId) groupEl.classList.toggle('is-hovered', shouldHover);
+        });
     }
-
-    storyboardGrid.addEventListener('mouseover', (event) => {
-        const shotUnitId = getShotGroupUnitIdFromPointerTarget(event.target);
-        if (!shotUnitId) {
-            return;
-        }
-        if (getShotGroupUnitIdFromPointerTarget(event.relatedTarget) === shotUnitId) {
-            return;
-        }
-        setShotGroupHoverState(shotUnitId, true);
-    });
-
-    storyboardGrid.addEventListener('mouseout', (event) => {
-        const shotUnitId = getShotGroupUnitIdFromPointerTarget(event.target);
-        if (!shotUnitId) {
-            return;
-        }
-        if (getShotGroupUnitIdFromPointerTarget(event.relatedTarget) === shotUnitId) {
-            return;
-        }
-        setShotGroupHoverState(shotUnitId, false);
-    });
+    const bindGroupHoverEvent = (eventName, shouldHover) => {
+        storyboardGrid.addEventListener(eventName, (event) => {
+            const shotUnitId = getShotGroupUnitIdFromPointerTarget(event.target);
+            if (shotUnitId && getShotGroupUnitIdFromPointerTarget(event.relatedTarget) !== shotUnitId) setShotGroupHoverState(shotUnitId, shouldHover);
+        });
+    };
+    bindGroupHoverEvent('mouseover', true);
+    bindGroupHoverEvent('mouseout', false);
 
     function getShotGroupCards(card) {
         const shotUnitId = getShotCardUnitId(card);
-        if (!card || !shotUnitId || !isShotCardGrouped(card)) {
-            return [];
-        }
-        return Array.from(storyboardGrid.querySelectorAll(':scope > .shot-card.shot-grouped'))
-            .filter((item) => getShotCardUnitId(item) === shotUnitId);
+        if (!card || !shotUnitId || !isShotCardGrouped(card)) return [];
+        return Array.from(storyboardGrid.querySelectorAll(':scope > .shot-card.shot-grouped')).filter((item) => getShotCardUnitId(item) === shotUnitId);
     }
-
-    // 组内运镜四选一共用一个选项：改任意一张，组里其他卡片跟着变
     function syncShotGroupCameraMove(card) {
-        const groupCards = getShotGroupCards(card);
-        if (groupCards.length < 2) {
-            return;
-        }
-        const targetValue = card.querySelector('.shot-camera-move input[type="radio"]:checked')?.value;
-        if (!targetValue) {
-            return;
-        }
+        const groupCards = getShotGroupCards(card), targetValue = card.querySelector('.shot-camera-move input[type="radio"]:checked')?.value;
+        if (groupCards.length < 2 || !targetValue) return;
         groupCards.forEach((other) => {
-            if (other === card) {
-                return;
-            }
-            other.querySelectorAll('.shot-camera-move input[type="radio"]').forEach((radio) => {
-                if (radio.value === targetValue) {
-                    radio.checked = true;
-                }
-            });
-            // 同步卡片显示状态，保持手机端 .radio-label.is-selected 一致
+            if (other === card) return;
+            other.querySelectorAll('.shot-camera-move input[type="radio"]').forEach((radio) => { if (radio.value === targetValue) radio.checked = true; });
             syncShotCardDisplayState(other);
         });
     }
-
     storyboardGrid.addEventListener('change', (event) => {
         const input = event.target;
-        if (!(input instanceof HTMLInputElement) || input.type !== 'radio' || !input.checked) {
-            return;
-        }
-        if (!input.closest('.shot-camera-move')) {
-            return;
-        }
+        if (!(input instanceof HTMLInputElement) || input.type !== 'radio' || !input.checked || !input.closest('.shot-camera-move')) return;
         const card = input.closest('.shot-card');
-        if (card) {
-            syncShotGroupCameraMove(card);
-        }
+        if (card) syncShotGroupCameraMove(card);
     });
-
     function applySceneHeaderColorToCard(card, newColor) {
-        if (!card || !newColor) {
-            return;
-        }
-        const header = card.querySelector('.shot-header');
-        const colorWrapper = card.querySelector('.color-picker-wrapper');
-        const colorTrigger = card.querySelector('.scene-color-trigger');
-        if (!header || !colorWrapper || !colorTrigger) {
-            return;
-        }
-        const readableColor = normalizeSceneHeaderColor(newColor);
+        if (!card || !newColor) return;
+        const header = card.querySelector('.shot-header'), colorWrapper = card.querySelector('.color-picker-wrapper'), colorTrigger = card.querySelector('.scene-color-trigger');
+        if (!header || !colorWrapper || !colorTrigger) return;
+        const readableColor = normalizeSceneHeaderColor(newColor), isDefault = readableColor === DEFAULT_SCENE_HEADER_COLOR;
         colorWrapper.dataset.color = readableColor;
-        const usesWritingAreaBackground = readableColor === DEFAULT_SCENE_HEADER_COLOR;
-        colorTrigger.style.backgroundColor = usesWritingAreaBackground ? '' : readableColor;
-        header.style.backgroundColor = usesWritingAreaBackground ? '' : readableColor;
+        colorTrigger.style.backgroundColor = isDefault ? '' : readableColor;
+        header.style.backgroundColor = isDefault ? '' : readableColor;
         header.classList.toggle('light-scene-header', isLightSceneHeaderColor(readableColor));
-        card.querySelectorAll('.scene-color-option').forEach((option) => {
-            option.classList.toggle('active', option.dataset.color === readableColor);
-        });
+        card.querySelectorAll('.scene-color-option').forEach((opt) => opt.classList.toggle('active', opt.dataset.color === readableColor));
     }
-
-    // 组内共用一个场景颜色：改第一张，整组跟着变
     function syncShotGroupSceneColor(card, newColor) {
         const groupCards = getShotGroupCards(card);
-        if (groupCards.length < 2) {
-            return;
-        }
-        groupCards.forEach((other) => {
-            if (other !== card) {
-                applySceneHeaderColorToCard(other, newColor);
-            }
-        });
+        if (groupCards.length >= 2) groupCards.forEach((other) => { if (other !== card) applySceneHeaderColorToCard(other, newColor); });
     }
-
     function areShotCardsContiguousInSameScene(cards) {
-        const normalizedCards = Array.from(new Set(cards || []))
-            .filter((card) => card && card.classList?.contains('shot-card'));
-        if (normalizedCards.length < 2) {
-            return false;
-        }
-        const allCards = Array.from(storyboardGrid.querySelectorAll('.shot-card'));
-        const indexes = normalizedCards
-            .map((card) => allCards.indexOf(card))
-            .sort((left, right) => left - right);
-        if (indexes.some((index) => index < 0)) {
-            return false;
-        }
-        const areContiguous = indexes.every((index, position) => {
-            return position === 0 || index === indexes[position - 1] + 1;
-        });
-        if (!areContiguous) {
-            return false;
-        }
-        const segments = getSceneSegments();
-        const sceneIndexes = new Set(
-            normalizedCards.map((card) => getSceneIndexForCard(card, segments))
-        );
+        const unique = Array.from(new Set(cards || [])).filter((c) => c?.classList?.contains('shot-card'));
+        if (unique.length < 2) return false;
+        const allCards = getAllShotCards(), indexes = unique.map((c) => allCards.indexOf(c)).sort((a, b) => a - b);
+        if (indexes.some((i) => i < 0) || !indexes.every((idx, pos) => pos === 0 || idx === indexes[pos - 1] + 1)) return false;
+        const segments = getSceneSegments(), sceneIndexes = new Set(unique.map((c) => getSceneIndexForCard(c, segments)));
         return sceneIndexes.size === 1 && !sceneIndexes.has(-1);
     }
-
-    function createShotUnitId() {
-        if (globalThis.crypto && typeof globalThis.crypto.randomUUID === 'function') {
-            return `shot-unit-${globalThis.crypto.randomUUID()}`;
-        }
-        return `shot-unit-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-    }
-
-    // 稳定的卡片/分隔线 id（后端 STABLE_ID_PATTERN: [A-Za-z0-9_-]{1,100}）
-    function normalizeCardId(value) {
-        const id = typeof value === 'string' ? value.trim() : '';
-        return /^[A-Za-z0-9_-]{1,100}$/.test(id) ? id : '';
-    }
-
-    function createStableCardId(prefix = 'card-') {
-        if (globalThis.crypto && typeof globalThis.crypto.randomUUID === 'function') {
-            return `${prefix}${globalThis.crypto.randomUUID()}`;
-        }
-        return `${prefix}${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
-    }
-
+    const createUniqueRandomId = (prefix) => (globalThis.crypto?.randomUUID ? `${prefix}${globalThis.crypto.randomUUID()}` : `${prefix}${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`);
+    const createShotUnitId = () => createUniqueRandomId('shot-unit-');
+    const normalizeCardId = (value) => (/^[A-Za-z0-9_-]{1,100}$/.test(typeof value === 'string' ? value.trim() : '') ? value.trim() : '');
+    const createStableCardId = (prefix = 'card-') => createUniqueRandomId(prefix);
     function createUniqueShotUnitId(usedUnitIds = null) {
-        const used = usedUnitIds || new Set(
-            Array.from(storyboardGrid.querySelectorAll('.shot-card'))
-                .map(getShotCardUnitId)
-                .filter(Boolean)
-        );
-        let shotUnitId = createShotUnitId();
-        while (used.has(shotUnitId)) {
-            shotUnitId = createShotUnitId();
-        }
-        used.add(shotUnitId);
-        return shotUnitId;
+        const used = usedUnitIds || new Set(getAllShotCards().map(getShotCardUnitId).filter(Boolean));
+        let id = createShotUnitId();
+        while (used.has(id)) id = createShotUnitId();
+        used.add(id);
+        return id;
     }
 
     function reconcileShotUnits() {
-        const cards = Array.from(storyboardGrid.querySelectorAll('.shot-card'));
+        const cards = getAllShotCards();
         const usedUnitIds = new Set(cards.map(getShotCardUnitId).filter(Boolean));
-        cards.forEach((card) => {
-            let shotUnitId = getShotCardUnitId(card);
-            if (!shotUnitId) {
-                shotUnitId = createUniqueShotUnitId(usedUnitIds);
-                card.dataset.shotUnitId = shotUnitId;
-            }
-        });
-
-        const cardsByUnitId = new Map();
-        cards.forEach((card) => {
-            const shotUnitId = getShotCardUnitId(card);
-            if (!cardsByUnitId.has(shotUnitId)) cardsByUnitId.set(shotUnitId, []);
-            cardsByUnitId.get(shotUnitId).push(card);
-        });
-        cardsByUnitId.forEach((unitCards) => {
-            if (unitCards.length > 1
-                && !areShotCardsContiguousInSameScene(unitCards)) {
-                unitCards.slice(1).forEach((card) => {
-                    card.dataset.shotUnitId = createUniqueShotUnitId(usedUnitIds);
-                });
-            }
-        });
-
-        const unitCounts = new Map();
-        cards.forEach((card) => {
-            const shotUnitId = getShotCardUnitId(card);
-            unitCounts.set(shotUnitId, (unitCounts.get(shotUnitId) || 0) + 1);
-        });
-        cards.forEach((card) => {
-            const grouped = (unitCounts.get(getShotCardUnitId(card)) || 0) > 1;
-            card.classList.toggle('shot-grouped', grouped);
-            if (!grouped) {
-                card.classList.remove('is-group-hovered', 'is-group-first', 'is-group-edge-start', 'is-group-edge-end');
-            }
-        });
-
-        // 组内运镜四选一共用一个值，统一跟第一张卡对齐
-        const groupedCardsByUnitId = new Map();
-        cards.forEach((card) => {
-            if ((unitCounts.get(getShotCardUnitId(card)) || 0) < 2) {
-                return;
-            }
-            const shotUnitId = getShotCardUnitId(card);
-            if (!groupedCardsByUnitId.has(shotUnitId)) groupedCardsByUnitId.set(shotUnitId, []);
-            groupedCardsByUnitId.get(shotUnitId).push(card);
-        });
-        groupedCardsByUnitId.forEach((unitCards) => {
-            if (unitCards.length < 2) {
-                return;
-            }
-            // 共用的把手 / SHOT# / 时长 / VFX / 颜色只留在第一张卡上
-            unitCards.forEach((card, index) => card.classList.toggle('is-group-first', index === 0));
-            const leadingValue = unitCards[0].querySelector('.shot-camera-move input[type="radio"]:checked')?.value;
-            if (!leadingValue) {
-                return;
-            }
-            unitCards.slice(1).forEach((card) => {
-                card.querySelectorAll('.shot-camera-move input[type="radio"]').forEach((radio) => {
-                    if (radio.value === leadingValue && !radio.checked) {
-                        radio.checked = true;
-                    }
-                });
+        const groupByUnit = (list) => {
+            const map = new Map();
+            list.forEach((card) => {
+                const id = getShotCardUnitId(card);
+                if (!map.has(id)) map.set(id, []);
+                map.get(id).push(card);
             });
+            return map;
+        };
+        cards.forEach((card) => {
+            if (!getShotCardUnitId(card)) card.dataset.shotUnitId = createUniqueShotUnitId(usedUnitIds);
+        });
+        groupByUnit(cards).forEach((unitCards) => {
+            if (unitCards.length > 1 && !areShotCardsContiguousInSameScene(unitCards)) {
+                unitCards.slice(1).forEach((c) => { c.dataset.shotUnitId = createUniqueShotUnitId(usedUnitIds); });
+            }
+        });
+        groupByUnit(cards).forEach((unitCards) => {
+            const grouped = unitCards.length > 1;
+            unitCards.forEach((card, index) => {
+                card.classList.toggle('shot-grouped', grouped);
+                card.classList.toggle('is-group-first', grouped && index === 0);
+                if (!grouped) card.classList.remove('is-group-hovered', 'is-group-edge-start', 'is-group-edge-end');
+            });
+            const leadingValue = grouped ? unitCards[0].querySelector('.shot-camera-move input[type="radio"]:checked')?.value : '';
+            if (!leadingValue) return;
+            unitCards.slice(1).forEach((card) => card.querySelectorAll('.shot-camera-move input[type="radio"]').forEach((radio) => {
+                if (radio.value === leadingValue && !radio.checked) radio.checked = true;
+            }));
         });
     }
 
     function groupSelectedShots() {
-        if (editorReadOnly) {
-            return;
-        }
+        if (editorReadOnly) return;
         const selectedCards = getSelectedShotCardsInDomOrder();
-        if (selectedCards.length < 2) {
-            return;
-        }
-        if (!areShotCardsContiguousInSameScene(selectedCards)) {
-            window.alert('请选择同一场内连续的卡片进行打组。');
-            return;
-        }
-        const scheduledIds = new Set((currentRundown.days || []).flatMap((day) => day.items || [])
-            .filter((item) => item.type === 'shot')
-            .map((item) => item.shotUnitId));
-        const selectedUnitIds = [...new Set(selectedCards.map((card) => card.dataset.shotUnitId).filter(Boolean))];
+        if (selectedCards.length < 2) return;
+        if (!areShotCardsContiguousInSameScene(selectedCards)) return void window.alert('请选择同一场内连续的卡片进行打组。');
+
+        const scheduledIds = new Set((currentRundown.days || []).flatMap((d) => d.items || []).filter((i) => i.type === 'shot').map((i) => i.shotUnitId));
+        const selectedUnitIds = [...new Set(selectedCards.map((c) => c.dataset.shotUnitId).filter(Boolean))];
         const scheduledSelectedIds = selectedUnitIds.filter((id) => scheduledIds.has(id));
-        const selectedCardSet = new Set(selectedCards);
-        const allCards = Array.from(storyboardGrid.querySelectorAll('.shot-card'));
-        const partiallySelectedScheduledUnits = new Set(selectedUnitIds.filter((shotUnitId) => {
-            if (!scheduledIds.has(shotUnitId)) return false;
-            const unitCards = allCards.filter((card) => getShotCardUnitId(card) === shotUnitId);
-            return unitCards.length > 1 && unitCards.some((card) => !selectedCardSet.has(card));
-        }));
-        const confirmationMessages = [];
-        if (partiallySelectedScheduledUnits.size > 0) {
-            confirmationMessages.push('所选卡片包含已排入 Rundown 的镜头组的一部分。打组后，该排期会转移到新镜头组，原镜头组将不再保留该排期。');
-        }
-        if (scheduledSelectedIds.length > 1) {
-            confirmationMessages.push('所选镜头中有多个已经排入 Rundown。打组后只保留拍摄顺序最早的一项。');
-        }
-        if (confirmationMessages.length > 0 && !window.confirm(`${confirmationMessages.join('\n\n')}\n\n是否继续？`)) {
-            return;
-        }
-        const orderedScheduledItems = [...(currentRundown.days || [])]
-            .sort((left, right) => String(left.date || '').localeCompare(String(right.date || '')))
-            .flatMap((day) => day.items || []);
-        const keptScheduledId = orderedScheduledItems.find((item) => scheduledSelectedIds.includes(item.shotUnitId))?.shotUnitId;
+        const selectedCardSet = new Set(selectedCards), allCards = getAllShotCards();
+        const hasPartial = selectedUnitIds.some((id) => scheduledIds.has(id) && allCards.filter((c) => getShotCardUnitId(c) === id).some((c, _, arr) => arr.length > 1 && !selectedCardSet.has(c)));
+        const msgs = [];
+        if (hasPartial) msgs.push('所选卡片包含已排入 Rundown 的镜头组的一部分。打组后，该排期会转移到新镜头组，原镜头组将不再保留该排期。');
+        if (scheduledSelectedIds.length > 1) msgs.push('所选镜头中有多个已经排入 Rundown。打组后只保留拍摄顺序最早的一项。');
+        if (msgs.length > 0 && !window.confirm(`${msgs.join('\n\n')}\n\n是否继续？`)) return;
+
+        const orderedItems = [...(currentRundown.days || [])].sort((a, b) => String(a.date || '').localeCompare(String(b.date || ''))).flatMap((d) => d.items || []);
+        const keptScheduledId = orderedItems.find((item) => scheduledSelectedIds.includes(item.shotUnitId))?.shotUnitId;
         const shotUnitId = keptScheduledId || selectedCards[0].dataset.shotUnitId || createShotUnitId();
         if (scheduledSelectedIds.length > 0) {
             (currentRundown.days || []).forEach((day) => {
-                day.items = (day.items || []).filter((item) => item.type !== 'shot' || !selectedUnitIds.includes(item.shotUnitId) || item.shotUnitId === keptScheduledId);
+                day.items = (day.items || []).filter((i) => i.type !== 'shot' || !selectedUnitIds.includes(i.shotUnitId) || i.shotUnitId === keptScheduledId);
             });
         }
         const usedUnitIds = new Set(allCards.map(getShotCardUnitId).filter(Boolean));
-        selectedUnitIds.forEach((selectedUnitId) => {
-            const remainingCards = allCards.filter((card) => (
-                !selectedCardSet.has(card) && getShotCardUnitId(card) === selectedUnitId
-            ));
-            if (remainingCards.length === 0) return;
-            const remainingUnitId = createUniqueShotUnitId(usedUnitIds);
-            remainingCards.forEach((card) => {
-                card.dataset.shotUnitId = remainingUnitId;
-            });
+        selectedUnitIds.forEach((id) => {
+            const remaining = allCards.filter((c) => !selectedCardSet.has(c) && getShotCardUnitId(c) === id);
+            if (remaining.length === 0) return;
+            const nextId = createUniqueShotUnitId(usedUnitIds);
+            remaining.forEach((c) => { c.dataset.shotUnitId = nextId; });
         });
-        selectedCards.forEach((card) => {
-            card.dataset.shotUnitId = shotUnitId;
-        });
+        selectedCards.forEach((c) => { c.dataset.shotUnitId = shotUnitId; });
         reconcileShotUnits();
         updateShotNumbers();
         commitEditorChange('镜头编组');
@@ -2549,29 +1108,21 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 
     function ungroupSelectedShots() {
-        if (editorReadOnly) {
-            return;
-        }
+        if (editorReadOnly) return;
         const selectedCards = getSelectedShotCardsInDomOrder();
-        if (!selectedCards.some(isShotCardGrouped)) {
-            return;
-        }
-        const allCards = Array.from(storyboardGrid.querySelectorAll('.shot-card'));
-        const selectedCardSet = new Set(selectedCards);
+        if (!selectedCards.some(isShotCardGrouped)) return;
+        const allCards = getAllShotCards(), selectedCardSet = new Set(selectedCards);
         const usedUnitIds = new Set(allCards.map(getShotCardUnitId).filter(Boolean));
         const selectedByUnitId = new Map();
         selectedCards.filter(isShotCardGrouped).forEach((card) => {
-            const shotUnitId = getShotCardUnitId(card);
-            if (!selectedByUnitId.has(shotUnitId)) selectedByUnitId.set(shotUnitId, []);
-            selectedByUnitId.get(shotUnitId).push(card);
+            const id = getShotCardUnitId(card);
+            if (!selectedByUnitId.has(id)) selectedByUnitId.set(id, []);
+            selectedByUnitId.get(id).push(card);
         });
-        selectedByUnitId.forEach((unitSelectedCards, shotUnitId) => {
-            const hasUnselectedCards = allCards.some((card) => (
-                !selectedCardSet.has(card) && getShotCardUnitId(card) === shotUnitId
-            ));
-            unitSelectedCards.forEach((card, index) => {
-                if (!hasUnselectedCards && index === 0) return;
-                card.dataset.shotUnitId = createUniqueShotUnitId(usedUnitIds);
+        selectedByUnitId.forEach((unitSelected, shotUnitId) => {
+            const hasUnselected = allCards.some((c) => !selectedCardSet.has(c) && getShotCardUnitId(c) === shotUnitId);
+            unitSelected.forEach((card, index) => {
+                if (hasUnselected || index > 0) card.dataset.shotUnitId = createUniqueShotUnitId(usedUnitIds);
             });
         });
         reconcileShotUnits();
@@ -2580,111 +1131,50 @@ document.addEventListener('DOMContentLoaded', async () => {
         setMultiSelectMode(false);
     }
 
-    function pruneSelectedShotCards() {
-        selectedShotCards.forEach((card) => {
-            if (!card || !card.isConnected || !card.classList.contains('shot-card')) {
-                selectedShotCards.delete(card);
-            }
-        });
-    }
-
-    function clearSelectedShotCards() {
-        selectedShotCards.forEach((card) => {
-            card.classList.remove('multi-selected');
-        });
-        selectedShotCards.clear();
-        hideMultiSelectPanel();
-    }
+    const pruneSelectedShotCards = () => selectedShotCards.forEach((c) => { if (!c?.isConnected || !c.classList.contains('shot-card')) selectedShotCards.delete(c); });
+    const clearSelectedShotCards = () => { selectedShotCards.forEach((c) => c.classList.remove('multi-selected')); selectedShotCards.clear(); hideMultiSelectPanel(); };
 
     function shotCardHasUserContent(card) {
-        if (!card || !card.classList?.contains('shot-card')) {
-            return false;
-        }
-
-        const timeInput = card.querySelector('.shot-time-input');
-        if ((typeof timeInput?.value === 'string' && timeInput.value.trim()) || card.dataset.legacyTimeRange) {
-            return true;
-        }
-
+        if (!card?.classList?.contains('shot-card')) return false;
         const preview = card.querySelector('.shot-image-preview');
-        const hasImage = Boolean(preview && preview.style.display !== 'none' && preview.src);
-        if (hasImage) {
-            return true;
-        }
-
-        const textFields = card.querySelectorAll('.text-action, .text-dialogue');
-        const hasTextContent = Array.from(textFields).some((field) => {
-            return Boolean(getEditablePlainText(field).trim());
-        });
-        if (hasTextContent) {
-            return true;
-        }
-
-        const detailSelects = card.querySelectorAll('.shot-size-select, .camera-movement-select');
-        return Array.from(detailSelects).some((select) => Boolean(select.value));
+        return Boolean(card.querySelector('.shot-time-input')?.value?.trim() || card.dataset.legacyTimeRange
+            || (preview && preview.style.display !== 'none' && preview.src)
+            || Array.from(card.querySelectorAll('.text-action, .text-dialogue')).some((f) => getEditablePlainText(f).trim())
+            || Array.from(card.querySelectorAll('.shot-size-select, .camera-movement-select')).some((s) => s.value));
     }
 
     function sanitizeShotDurationInput(value) {
-        const digitsAndDots = String(value || '').replace(/[^0-9.]/g, '');
-        const firstDotIndex = digitsAndDots.indexOf('.');
-        if (firstDotIndex === -1) {
-            return digitsAndDots;
-        }
-        return `${digitsAndDots.slice(0, firstDotIndex + 1)}${digitsAndDots.slice(firstDotIndex + 1).replace(/\./g, '')}`;
+        const digits = String(value || '').replace(/[^0-9.]/g, ''), dot = digits.indexOf('.');
+        return dot === -1 ? digits : `${digits.slice(0, dot + 1)}${digits.slice(dot + 1).replace(/\./g, '')}`;
     }
-
-    function normalizeSavedShotDuration(value) {
-        const normalized = typeof value === 'string' ? value.trim() : '';
-        const match = normalized.match(/^((?:\d+(?:\.\d*)?)|(?:\.\d+))\s*s?$/i);
-        return match ? match[1] : '';
-    }
-
-    function parseShotDuration(value) {
-        const normalized = typeof value === 'string' ? value.trim() : '';
-        if (!/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(normalized)) {
-            return null;
-        }
-        const seconds = Number(normalized);
-        return Number.isFinite(seconds) && seconds >= 0 ? seconds : null;
-    }
-
-    function formatShotDurationNumber(value, fractionDigits = 10) {
-        if (!Number.isFinite(value) || value <= 0) {
-            return '0';
-        }
-        return Number(value.toFixed(fractionDigits)).toString();
-    }
+    const normalizeSavedShotDuration = (v) => ((typeof v === 'string' ? v.trim() : '').match(/^((?:\d+(?:\.\d*)?)|(?:\.\d+))\s*s?$/i)?.[1] || '');
+    const parseShotDuration = (v) => {
+        const s = typeof v === 'string' ? v.trim() : '';
+        const n = /^(?:\d+(?:\.\d*)?|\.\d+)$/.test(s) ? Number(s) : NaN;
+        return Number.isFinite(n) && n >= 0 ? n : null;
+    };
+    const formatShotDurationNumber = (v, digits = 10) => (!Number.isFinite(v) || v <= 0 ? '0' : Number(v.toFixed(digits)).toString());
 
     function sumSceneCardsDuration(cards) {
-        if (!Array.isArray(cards)) {
-            return 0;
-        }
+        if (!Array.isArray(cards)) return 0;
         return cards.reduce((total, card) => {
-            const input = card?.querySelector('.shot-time-input');
-            const seconds = parseShotDuration(input?.value || '');
-            return total + (seconds ?? 0);
+            if (!card || (card.classList.contains('shot-grouped') && !card.classList.contains('is-group-first'))) return total;
+            return total + (parseShotDuration(card.querySelector('.shot-time-input')?.value || '') ?? 0);
         }, 0);
     }
 
     function stepShotDurationValue(value, step) {
         const normalized = sanitizeShotDurationInput(value);
-        const currentSeconds = parseShotDuration(normalized) ?? 0;
-        const fractionDigits = Math.min(
-            10,
-            Math.max(1, normalized.includes('.') ? normalized.split('.')[1].length : 0)
-        );
-        return formatShotDurationNumber(Math.max(0, currentSeconds + step), fractionDigits);
+        const fractionDigits = Math.min(10, Math.max(1, normalized.includes('.') ? normalized.split('.')[1].length : 0));
+        return formatShotDurationNumber(Math.max(0, (parseShotDuration(normalized) ?? 0) + step), fractionDigits);
     }
 
     function updateTotalDuration() {
-        if (!projectTotalDuration) {
-            return;
-        }
-        const totalSeconds = Array.from(storyboardGrid.querySelectorAll('.shot-time-input'))
-            .reduce((total, input) => {
-                const seconds = parseShotDuration(input.value);
-                return total + (seconds ?? 0);
-            }, 0);
+        if (!projectTotalDuration) return;
+        const totalSeconds = getAllShotCards().reduce((total, card) => {
+            if (card.classList.contains('shot-grouped') && !card.classList.contains('is-group-first')) return total;
+            return total + (parseShotDuration(card.querySelector('.shot-time-input')?.value || '') ?? 0);
+        }, 0);
         const formattedTotal = formatShotDurationNumber(totalSeconds);
         projectTotalDuration.textContent = `总时长 ${formattedTotal}s`;
         projectTotalDuration.setAttribute('aria-label', `全片总时长 ${formattedTotal} 秒`);
@@ -2694,72 +1184,39 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     // 手机端卡片信息极简化：为每张卡同步「有无内容」状态与已选支撑方式标记
     function syncShotCardDisplayState(card) {
-        if (!card || !card.classList?.contains('shot-card')) {
-            return;
-        }
-        const shotTimeInput = card.querySelector('.shot-time-input');
-        const vfxCheckbox = card.querySelector('.vfx-checkbox input[type="checkbox"]');
-        const shotSizeSelect = card.querySelector('.shot-size-select');
-        const cameraMovementSelect = card.querySelector('.camera-movement-select');
-        const actionField = card.querySelector('.text-action');
-        const dialogueField = card.querySelector('.text-dialogue');
-        card.dataset.hasTime = String(Boolean((shotTimeInput?.value || '').trim()));
-        card.dataset.hasVfx = String(Boolean(vfxCheckbox?.checked));
-        card.dataset.hasSize = String(Boolean(shotSizeSelect?.value));
-        card.dataset.hasMovement = String(Boolean(cameraMovementSelect?.value));
-        card.dataset.hasAction = String(Boolean(getEditablePlainText(actionField).trim()));
-        card.dataset.hasDialogue = String(Boolean(getEditablePlainText(dialogueField).trim()));
-        card.querySelectorAll('.shot-camera-move .radio-label').forEach((label) => {
-            const radio = label.querySelector('input[type="radio"]');
-            label.classList.toggle('is-selected', Boolean(radio?.checked));
+        if (!card?.classList?.contains('shot-card')) return;
+        const q = (sel) => card.querySelector(sel);
+        const shotSizeSelect = q('.shot-size-select'), cameraMovementSelect = q('.camera-movement-select');
+        Object.assign(card.dataset, {
+            hasTime: String(Boolean((q('.shot-time-input')?.value || '').trim())),
+            hasVfx: String(Boolean(q('.vfx-checkbox input[type="checkbox"]')?.checked)),
+            hasSize: String(Boolean(shotSizeSelect?.value)),
+            hasMovement: String(Boolean(cameraMovementSelect?.value)),
+            hasAction: String(Boolean(getEditablePlainText(q('.text-action')).trim())),
+            hasDialogue: String(Boolean(getEditablePlainText(q('.text-dialogue')).trim()))
         });
-
-        // 手机端参数标签条：机位支撑 + 景别 + 运镜 合并为同一行统一风格只读标签
-        let paramsBar = card.querySelector('.shot-mobile-params');
-        const details = card.querySelector('.shot-details');
-        if (!paramsBar && details) {
-            paramsBar = document.createElement('div');
-            paramsBar.className = 'shot-mobile-params';
-            paramsBar.setAttribute('aria-hidden', 'true');
-            details.prepend(paramsBar);
-        }
+        card.querySelectorAll('.shot-camera-move .radio-label').forEach((label) => {
+            label.classList.toggle('is-selected', Boolean(label.querySelector('input[type="radio"]')?.checked));
+        });
+        let paramsBar = q('.shot-mobile-params');
+        const details = q('.shot-details');
+        if (!paramsBar && details) details.prepend((paramsBar = el('div', 'shot-mobile-params', '', { 'aria-hidden': 'true' })));
         if (paramsBar) {
-            const checkedRadio = card.querySelector('.shot-camera-move input[type="radio"]:checked');
-            const tags = [];
-            if (checkedRadio?.value) tags.push(toChineseMoveLabel(checkedRadio.value));
-            if (shotSizeSelect?.value) tags.push(shotSizeSelect.value);
-            if (cameraMovementSelect?.value) tags.push(cameraMovementSelect.value);
-            paramsBar.replaceChildren(...tags.map((tag) => {
-                const tagElement = document.createElement('span');
-                tagElement.className = 'shot-mobile-param-tag';
-                tagElement.textContent = tag;
-                return tagElement;
-            }));
+            const checkedVal = q('.shot-camera-move input[type="radio"]:checked')?.value;
+            const tags = [checkedVal ? toChineseMoveLabel(checkedVal) : '', shotSizeSelect?.value || '', cameraMovementSelect?.value || ''].filter(Boolean);
+            paramsBar.replaceChildren(...tags.map((tag) => el('span', 'shot-mobile-param-tag', tag)));
         }
     }
 
-    function shouldConfirmShotDeletion(cards) {
-        const uniqueCards = Array.from(new Set(
-            (Array.isArray(cards) ? cards : []).filter((card) => card && card.classList?.contains('shot-card'))
-        ));
-        return uniqueCards.some((card) => shotCardHasUserContent(card));
-    }
+    const filterValidShotCards = (cards) => Array.from(new Set((Array.isArray(cards) ? cards : []).filter((c) => c?.classList?.contains('shot-card'))));
+    const shouldConfirmShotDeletion = (cards) => filterValidShotCards(cards).some((card) => shotCardHasUserContent(card));
 
     function deleteShotCards(cards, options = {}) {
         const { exitMultiSelectAfterDone = false } = options;
-        const uniqueCards = Array.from(new Set(
-            (Array.isArray(cards) ? cards : []).filter((card) => card && card.classList?.contains('shot-card'))
-        ));
-        if (uniqueCards.length === 0) {
-            return;
-        }
-
-        if (hoveredImageUploadContext && uniqueCards.some((card) => card.contains(hoveredImageUploadContext.container))) {
-            hoveredImageUploadContext = null;
-        }
-
+        const uniqueCards = filterValidShotCards(cards);
+        if (uniqueCards.length === 0) return;
+        if (hoveredImageUploadContext && uniqueCards.some((c) => c.contains(hoveredImageUploadContext.container))) hoveredImageUploadContext = null;
         queueCardImagesForRecovery(uniqueCards);
-
         uniqueCards.forEach((card) => {
             selectedShotCards.delete(card);
             card.classList.remove('multi-selected');
@@ -2767,626 +1224,267 @@ document.addEventListener('DOMContentLoaded', async () => {
             card.style.transform = 'scale(0.95)';
         });
         refreshMultiSelectPanel();
-
-        const historyLabel = uniqueCards.length > 1
-            ? `删除 ${uniqueCards.length} 个分镜`
-            : '删除分镜';
+        const historyLabel = uniqueCards.length > 1 ? `删除 ${uniqueCards.length} 个分镜` : '删除分镜';
         registerPendingDeletionTask(200, () => {
-            uniqueCards.forEach((card) => {
-                if (card.isConnected) {
-                    card.remove();
-                }
-            });
-            reconcileShotUnits();
-            updateShotNumbers();
-            commitEditorChange(historyLabel);
-            if (exitMultiSelectAfterDone) {
-                setMultiSelectMode(false);
-            }
+            uniqueCards.forEach((card) => { if (card.isConnected) card.remove(); });
+            reconcileShotUnits(); updateShotNumbers(); commitEditorChange(historyLabel);
+            if (exitMultiSelectAfterDone) setMultiSelectMode(false);
         });
     }
-
     function deleteSelectedShotsWithConfirm() {
-        if (editorReadOnly) {
-            return;
-        }
+        if (editorReadOnly) return;
         const selectedCards = getSelectedShotCardsInDomOrder();
-        if (selectedCards.length === 0) {
-            return;
+        if (selectedCards.length > 0 && (!shouldConfirmShotDeletion(selectedCards) || window.confirm(`确认批量删除已选中的 ${selectedCards.length} 个镜头？`))) {
+            deleteShotCards(selectedCards, { exitMultiSelectAfterDone: true });
         }
-        if (shouldConfirmShotDeletion(selectedCards)) {
-            const confirmed = window.confirm(`确认批量删除已选中的 ${selectedCards.length} 个镜头？`);
-            if (!confirmed) {
-                return;
-            }
-        }
-        deleteShotCards(selectedCards, { exitMultiSelectAfterDone: true });
     }
-
     function moveSelectedShotsToScene(sceneIndex) {
-        if (editorReadOnly) {
-            return;
-        }
-        const segments = getSceneSegments();
-        if (segments.length < 2) {
-            return;
-        }
-
-        const targetScene = segments.find((segment) => segment.index === sceneIndex);
-        if (!targetScene) {
-            return;
-        }
-
+        if (editorReadOnly) return;
+        const segments = getSceneSegments(), targetScene = segments.length >= 2 ? segments.find((s) => s.index === sceneIndex) : null;
         const selectedCards = getSelectedShotCardsInDomOrder();
-        if (selectedCards.length === 0) {
-            return;
+        if (!targetScene || selectedCards.length === 0) return;
+        let insertBefore = targetScene.divider ? targetScene.divider.nextElementSibling : ensureSceneDividerTrigger();
+        while (targetScene.divider && insertBefore && !insertBefore.classList.contains('scene-divider') && !insertBefore.classList.contains('scene-divider-trigger')) {
+            insertBefore = insertBefore.nextElementSibling;
         }
-
-        let insertBefore = null;
-        if (targetScene.divider) {
-            insertBefore = targetScene.divider.nextElementSibling;
-            while (insertBefore && !insertBefore.classList.contains('scene-divider') && !insertBefore.classList.contains('scene-divider-trigger')) {
-                insertBefore = insertBefore.nextElementSibling;
-            }
-        } else {
-            insertBefore = ensureSceneDividerTrigger();
-        }
-
-        selectedCards.forEach((card) => {
-            storyboardGrid.insertBefore(card, insertBefore);
-        });
-
-        updateShotNumbers();
-        commitEditorChange('移动镜头到其他场');
-        setMultiSelectMode(false);
+        selectedCards.forEach((card) => storyboardGrid.insertBefore(card, insertBefore));
+        updateShotNumbers(); commitEditorChange('移动镜头到其他场'); setMultiSelectMode(false);
     }
-
     function refreshMoveTargets() {
         multiSelectMoveList.innerHTML = '';
         const scenes = getSceneSegments();
-        const selectedCards = getSelectedShotCardsInDomOrder();
-        const selectedSceneIndexes = new Set();
-        selectedCards.forEach((card) => {
-            const index = getSceneIndexForCard(card, scenes);
-            if (index >= 0) {
-                selectedSceneIndexes.add(index);
-            }
-        });
-        const singleSourceScene = selectedSceneIndexes.size === 1
-            ? Array.from(selectedSceneIndexes)[0]
-            : -1;
-
-        const addDisabledMoveOption = (text) => {
-            const disabledBtn = document.createElement('button');
-            disabledBtn.type = 'button';
-            disabledBtn.className = 'multi-select-action-btn is-disabled';
-            disabledBtn.textContent = text;
-            disabledBtn.disabled = true;
-            multiSelectMoveList.appendChild(disabledBtn);
+        const selectedSceneIndexes = new Set(getSelectedShotCardsInDomOrder().map((c) => getSceneIndexForCard(c, scenes)).filter((i) => i >= 0));
+        const singleSourceScene = selectedSceneIndexes.size === 1 ? Array.from(selectedSceneIndexes)[0] : -1;
+        const addDisabled = (text) => {
+            const btn = el('button', 'multi-select-action-btn is-disabled', text, { type: 'button' });
+            btn.disabled = true; multiSelectMoveList.appendChild(btn);
         };
-
-        if (scenes.length < 2) {
-            addDisabledMoveOption('批量移动到其他场（需至少 2 场）');
-            return;
-        }
-
-        let optionCount = 0;
+        if (scenes.length < 2) return addDisabled('批量移动到其他场（需至少 2 场）');
+        let count = 0;
         scenes.forEach((scene) => {
-            if (singleSourceScene >= 0 && scene.index === singleSourceScene) {
-                return;
-            }
-            const moveBtn = document.createElement('button');
-            moveBtn.type = 'button';
-            moveBtn.className = 'multi-select-action-btn';
-            moveBtn.textContent = `移动到 ${scene.label}`;
-            moveBtn.addEventListener('click', (event) => {
-                event.stopPropagation();
-                moveSelectedShotsToScene(scene.index);
-            });
+            if (singleSourceScene >= 0 && scene.index === singleSourceScene) return;
+            const moveBtn = el('button', 'multi-select-action-btn', `移动到 ${scene.label}`, { type: 'button' });
+            moveBtn.addEventListener('click', (e) => { e.stopPropagation(); moveSelectedShotsToScene(scene.index); });
             multiSelectMoveList.appendChild(moveBtn);
-            optionCount += 1;
+            count += 1;
         });
-
-        if (optionCount === 0) {
-            addDisabledMoveOption('没有可移动的其他场');
-        }
+        if (count === 0) addDisabled('没有可移动的其他场');
     }
-
     function refreshMultiSelectPanel(clientX = null, clientY = null) {
         pruneSelectedShotCards();
-        if (!isMultiSelectMode || selectedShotCards.size === 0) {
-            hideMultiSelectPanel();
-            return;
-        }
+        if (!isMultiSelectMode || selectedShotCards.size === 0) return hideMultiSelectPanel();
         const selectedCards = getSelectedShotCardsInDomOrder();
         const canGroup = selectedCards.length >= 2 && areShotCardsContiguousInSameScene(selectedCards);
         multiSelectGroupBtn.disabled = !canGroup;
         multiSelectGroupBtn.classList.toggle('is-disabled', !canGroup);
-        multiSelectGroupBtn.title = canGroup
-            ? '让这些卡片共享同一个镜头序号'
-            : '请选择同一场内连续的卡片';
-        multiSelectUngroupBtn.classList.toggle(
-            'hidden',
-            !selectedCards.some(isShotCardGrouped)
-        );
-        refreshMoveTargets();
-        showMultiSelectPanelAt(clientX, clientY);
+        multiSelectGroupBtn.title = canGroup ? '让这些卡片共享同一个镜头序号' : '请选择同一场内连续的卡片';
+        multiSelectUngroupBtn.classList.toggle('hidden', !selectedCards.some(isShotCardGrouped));
+        refreshMoveTargets(); showMultiSelectPanelAt(clientX, clientY);
     }
-
     function toggleShotCardSelection(card, clientX, clientY) {
-        if (!card || !card.classList.contains('shot-card')) {
-            return;
-        }
-        if (selectedShotCards.has(card)) {
-            selectedShotCards.delete(card);
-            card.classList.remove('multi-selected');
-        } else {
-            selectedShotCards.add(card);
-            card.classList.add('multi-selected');
-        }
+        if (!card?.classList.contains('shot-card')) return;
+        const nextSelected = !selectedShotCards.has(card);
+        if (nextSelected) selectedShotCards.add(card); else selectedShotCards.delete(card);
+        card.classList.toggle('multi-selected', nextSelected);
         refreshMultiSelectPanel(clientX, clientY);
     }
-
     function setMultiSelectMode(enabled) {
         const nextEnabled = Boolean(enabled);
-        if (isMultiSelectMode === nextEnabled) {
-            refreshMultiSelectPanel();
-            return;
-        }
-
-        if (nextEnabled && hoveredShotUnitId) {
-            setShotGroupHoverState(hoveredShotUnitId, false);
-        }
+        if (isMultiSelectMode === nextEnabled) return refreshMultiSelectPanel();
+        if (nextEnabled && hoveredShotUnitId) setShotGroupHoverState(hoveredShotUnitId, false);
         isMultiSelectMode = nextEnabled;
         storyboardGrid.classList.toggle('is-multi-select', isMultiSelectMode);
-        if (storyboardSortable) {
-            storyboardSortable.option('disabled', isMultiSelectMode || editorReadOnly);
-        }
-        if (!isMultiSelectMode) {
-            clearSelectedShotCards();
-        } else {
-            refreshMultiSelectPanel();
-        }
+        if (storyboardSortable) storyboardSortable.option('disabled', isMultiSelectMode || editorReadOnly);
+        if (!isMultiSelectMode) clearSelectedShotCards(); else refreshMultiSelectPanel();
         updateMultiSelectToggleButton();
     }
 
     function refreshSceneDividerShotCounts() {
         getAllSceneDividers().forEach((divider) => {
             const countNode = divider.querySelector('.scene-divider-shot-count');
-            if (!countNode) {
-                return;
-            }
-
-            const cards = getFollowingSceneCards(divider);
-            const shotCount = cards.length;
-            const totalSeconds = sumSceneCardsDuration(cards);
-            const formattedDuration = formatShotDurationNumber(totalSeconds);
-
-            countNode.textContent = `${shotCount}镜`;
-
+            if (!countNode) return;
+            const cards = getFollowingSceneCards(divider), totalSeconds = sumSceneCardsDuration(cards);
+            const formatted = formatShotDurationNumber(totalSeconds);
+            countNode.textContent = `${cards.length}镜`;
             const durationNode = divider.querySelector('.scene-divider-duration');
-            if (durationNode) {
-                durationNode.textContent = `${formattedDuration}s`;
-                durationNode.dataset.empty = String(totalSeconds <= 0);
-            }
-
-            const metaNode = divider.querySelector('.scene-divider-meta');
-            if (metaNode) {
-                metaNode.setAttribute('aria-label', `本场 ${shotCount} 个镜头，共 ${formattedDuration} 秒`);
-            }
+            if (durationNode) { durationNode.textContent = `${formatted}s`; durationNode.dataset.empty = String(totalSeconds <= 0); }
+            divider.querySelector('.scene-divider-meta')?.setAttribute('aria-label', `本场 ${cards.length} 个镜头，共 ${formatted} 秒`);
         });
     }
 
     function applySceneDividerCollapsedState(divider, collapsed, shouldSave = false) {
-        if (!divider) {
-            return;
-        }
-
+        if (!divider) return;
         divider.dataset.collapsed = collapsed ? 'true' : 'false';
         divider.classList.toggle('is-collapsed', collapsed);
-
         const toggleBtn = divider.querySelector('.scene-divider-toggle-btn');
         if (toggleBtn) {
             toggleBtn.textContent = collapsed ? '▸' : '▾';
             toggleBtn.title = collapsed ? '展开该场' : '折叠该场';
-            toggleBtn.setAttribute('aria-label', collapsed ? '展开该场' : '折叠该场');
-            toggleBtn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+            toggleBtn.setAttribute('aria-label', toggleBtn.title);
+            toggleBtn.setAttribute('aria-expanded', String(!collapsed));
         }
-
-        const sceneCards = getFollowingSceneCards(divider);
-        sceneCards.forEach((card) => {
-            card.classList.toggle('scene-collapsed-hidden', collapsed);
-        });
-
-        if (shouldSave) {
-            scheduleSyncProjectHeaderWidth(false);
-            scheduleSyncSceneHeaderInputByViewport();
-        }
+        getFollowingSceneCards(divider).forEach((card) => card.classList.toggle('scene-collapsed-hidden', collapsed));
+        if (shouldSave) { scheduleSyncProjectHeaderWidth(false); scheduleSyncSceneHeaderInputByViewport(); }
         scheduleSyncShotGroupFrames();
-
-        if (shouldSave && !isRestoringState) {
-            commitEditorChange(collapsed ? '折叠场次' : '展开场次');
-        }
+        if (shouldSave && !isRestoringState) commitEditorChange(collapsed ? '折叠场次' : '展开场次');
     }
-
     function applyAllSceneDividerStates() {
-        storyboardGrid.querySelectorAll('.shot-card.scene-collapsed-hidden').forEach((card) => {
-            card.classList.remove('scene-collapsed-hidden');
-        });
-
-        getAllSceneDividers().forEach((divider) => {
-            const collapsed = divider.dataset.collapsed === 'true';
-            applySceneDividerCollapsedState(divider, collapsed, false);
-        });
+        storyboardGrid.querySelectorAll('.shot-card.scene-collapsed-hidden').forEach((c) => c.classList.remove('scene-collapsed-hidden'));
+        getAllSceneDividers().forEach((divider) => applySceneDividerCollapsedState(divider, divider.dataset.collapsed === 'true', false));
     }
-
     function addSceneDividerFromTrigger() {
         runEditorTransaction('添加场分界线', () => {
-            const existingDividers = getAllSceneDividers();
-            if (existingDividers.length === 0) {
-                addSceneDivider({ animate: false, shouldSave: false, insertAtTop: true, dividerData: { label: '第1场' } });
-            }
+            if (getAllSceneDividers().length === 0) addSceneDivider({ animate: false, shouldSave: false, insertAtTop: true, dividerData: { label: '第1场' } });
             addSceneDivider({ animate: true, shouldSave: true });
         });
     }
-
-    function removeOnlyLeadingSceneDividerIfNeeded() {
-        const allDividers = getAllSceneDividers();
-        if (allDividers.length !== 1) {
-            return false;
-        }
-
+    function getFirstStoryboardContentChild() {
         const trigger = ensureSceneDividerTrigger();
-        const firstContentItem = Array.from(storyboardGrid.children).find((child) => (
-            child !== trigger && !child.classList.contains('shot-group-frame-layer')
-        ));
-        if (!firstContentItem || !firstContentItem.classList.contains('scene-divider')) {
-            return false;
-        }
-
+        return Array.from(storyboardGrid.children).find((child) => (
+            child !== trigger && !child.classList.contains('shot-group-frame-layer') && !child.classList.contains('card-insert-layer')
+        )) || null;
+    }
+    function removeOnlyLeadingSceneDividerIfNeeded() {
+        if (getAllSceneDividers().length !== 1) return false;
+        const firstContentItem = getStoryboardContentNodes()[0];
+        if (!firstContentItem?.classList.contains('scene-divider')) return false;
         firstContentItem.remove();
         return true;
     }
-
     function ensureFirstSceneDividerWhenSegmented() {
-        const allDividers = getAllSceneDividers();
-        if (allDividers.length === 0) {
-            return false;
-        }
-
-        const trigger = ensureSceneDividerTrigger();
-        const firstContentItem = Array.from(storyboardGrid.children).find((child) => (
-            child !== trigger
-            && !child.classList.contains('shot-group-frame-layer')
-            && !child.classList.contains('card-insert-layer')
-        ));
-        if (firstContentItem && firstContentItem.classList.contains('scene-divider')) {
-            return false;
-        }
-
+        if (getAllSceneDividers().length === 0 || getFirstStoryboardContentChild()?.classList.contains('scene-divider')) return false;
         const leadingDivider = createSceneDividerElement(false, { label: '第1场' });
         prependStoryboardItem(leadingDivider);
         applySceneDividerCollapsedState(leadingDivider, false, false);
         return true;
     }
-
     function ensureSceneDividerTrigger() {
-        if (!storyboardGrid) {
-            return null;
-        }
-
-        if (sceneDividerTriggerEl && sceneDividerTriggerEl.isConnected) {
-            return sceneDividerTriggerEl;
-        }
-
-        const existingTrigger = storyboardGrid.querySelector('.scene-divider-trigger');
-        if (existingTrigger) {
-            sceneDividerTriggerEl = existingTrigger;
-            return sceneDividerTriggerEl;
-        }
-
-        const trigger = document.createElement('button');
-        trigger.type = 'button';
-        trigger.className = 'scene-divider-trigger';
+        if (!storyboardGrid) return null;
+        if (sceneDividerTriggerEl?.isConnected) return sceneDividerTriggerEl;
+        const existing = storyboardGrid.querySelector('.scene-divider-trigger');
+        if (existing) return (sceneDividerTriggerEl = existing);
+        const trigger = el('button', 'scene-divider-trigger', '', { type: 'button' });
         trigger.innerHTML = '<span class="scene-divider-trigger-label">点击添加场划分线</span>';
-        trigger.addEventListener('click', () => {
-            addSceneDividerFromTrigger();
-        });
+        trigger.addEventListener('click', addSceneDividerFromTrigger);
         storyboardGrid.appendChild(trigger);
-        sceneDividerTriggerEl = trigger;
-        return sceneDividerTriggerEl;
+        return (sceneDividerTriggerEl = trigger);
     }
-
     function placeSceneDividerTriggerAtEnd() {
         const trigger = ensureSceneDividerTrigger();
-        if (trigger && trigger.parentElement === storyboardGrid && storyboardGrid.lastElementChild !== trigger) {
-            storyboardGrid.appendChild(trigger);
-        }
+        if (trigger?.parentElement === storyboardGrid && storyboardGrid.lastElementChild !== trigger) storyboardGrid.appendChild(trigger);
     }
-
     function appendStoryboardItem(node) {
         const trigger = ensureSceneDividerTrigger();
-        if (trigger && trigger.parentElement === storyboardGrid) {
-            storyboardGrid.insertBefore(node, trigger);
-            return;
-        }
-        storyboardGrid.appendChild(node);
+        if (trigger?.parentElement === storyboardGrid) storyboardGrid.insertBefore(node, trigger);
+        else storyboardGrid.appendChild(node);
     }
-
     function prependStoryboardItem(node) {
-        const trigger = ensureSceneDividerTrigger();
-        const firstContentChild = Array.from(storyboardGrid.children).find((child) => (
-            child !== trigger
-            && !child.classList.contains('shot-group-frame-layer')
-            && !child.classList.contains('card-insert-layer')
-        ));
-        if (firstContentChild) {
-            storyboardGrid.insertBefore(node, firstContentChild);
-            return;
-        }
-        if (trigger && trigger.parentElement === storyboardGrid) {
-            storyboardGrid.insertBefore(node, trigger);
-            return;
-        }
-        storyboardGrid.appendChild(node);
+        const firstContentChild = getFirstStoryboardContentChild();
+        if (firstContentChild) return storyboardGrid.insertBefore(node, firstContentChild);
+        appendStoryboardItem(node);
     }
-
     function serializeStoryboardItem(item) {
-        if (!item || !item.classList) {
-            return null;
-        }
-
-        if (item.classList.contains('shot-card')) {
-            return serializeCard(item);
-        }
-        if (item.classList.contains('scene-divider')) {
-            const label = item.querySelector('.scene-divider-label-text');
-            return {
-                type: 'scene-divider',
-                label: normalizeSceneDividerLabel(label?.textContent || ''),
-                collapsed: item.dataset.collapsed === 'true',
-                cardId: String(item.dataset.cardId || '').trim()
-            };
-        }
-        return null;
+        if (!item?.classList) return null;
+        if (item.classList.contains('shot-card')) return serializeCard(item);
+        if (!item.classList.contains('scene-divider')) return null;
+        return {
+            type: 'scene-divider',
+            label: normalizeSceneDividerLabel(item.querySelector('.scene-divider-label-text')?.textContent || ''),
+            collapsed: item.dataset.collapsed === 'true',
+            cardId: String(item.dataset.cardId || '').trim()
+        };
     }
-
     function startSceneDragContext(divider) {
-        if (!divider) {
-            return;
-        }
-
+        if (!divider) return;
         const cards = getFollowingSceneCards(divider);
         draggingSceneContext = { divider, cards };
         divider.classList.add('is-scene-dragging');
-        cards.forEach((card) => card.classList.add('scene-drag-follow'));
+        cards.forEach((c) => c.classList.add('scene-drag-follow'));
     }
-
     function moveSceneCardsAfterDraggedDivider() {
-        if (!draggingSceneContext || !draggingSceneContext.divider) {
-            return;
-        }
-
+        if (!draggingSceneContext?.divider) return;
         const { divider, cards } = draggingSceneContext;
-        for (let i = cards.length - 1; i >= 0; i -= 1) {
-            storyboardGrid.insertBefore(cards[i], divider.nextSibling);
-        }
+        for (let i = cards.length - 1; i >= 0; i -= 1) storyboardGrid.insertBefore(cards[i], divider.nextSibling);
     }
-
     function clearSceneDragContext() {
-        if (!draggingSceneContext) {
-            return;
-        }
-
+        if (!draggingSceneContext) return;
         draggingSceneContext.divider?.classList.remove('is-scene-dragging');
-        draggingSceneContext.cards?.forEach((card) => {
-            card.classList.remove('scene-drag-follow');
-        });
+        draggingSceneContext.cards?.forEach((c) => c.classList.remove('scene-drag-follow'));
         draggingSceneContext = null;
     }
-
     function createSceneDividerElement(animate = true, dividerData = null) {
-        const divider = document.createElement('div');
-        divider.className = 'scene-divider';
-        divider.dataset.collapsed = 'false';
-        divider.dataset.cardId = normalizeCardId(dividerData?.cardId) || createStableCardId('div-');
-
-        const toggleBtn = document.createElement('button');
-        toggleBtn.type = 'button';
-        toggleBtn.className = 'scene-divider-toggle-btn';
-        toggleBtn.textContent = '▾';
-        toggleBtn.title = '折叠该场';
-        toggleBtn.setAttribute('aria-label', '折叠该场');
-        toggleBtn.setAttribute('aria-expanded', 'true');
-
-        const lineLeft = document.createElement('div');
-        lineLeft.className = 'scene-divider-line scene-divider-drag-zone';
-        lineLeft.title = '拖动调整场顺序';
-
-        const label = document.createElement('div');
-        label.className = 'scene-divider-label';
-        const labelText = document.createElement('span');
-        labelText.className = 'scene-divider-label-text';
-        labelText.contentEditable = editorReadOnly ? 'false' : 'true';
-        labelText.setAttribute('aria-readonly', editorReadOnly ? 'true' : 'false');
-        labelText.dataset.placeholder = '点击添加场次描述';
-        labelText.setAttribute('role', 'textbox');
-        labelText.setAttribute('aria-label', '场次描述');
-        const meta = document.createElement('span');
-        meta.className = 'scene-divider-meta';
-        const shotCount = document.createElement('span');
-        shotCount.className = 'scene-divider-shot-count';
-        shotCount.textContent = '0镜';
-        const metaSep = document.createElement('span');
-        metaSep.className = 'scene-divider-meta-sep';
-        metaSep.setAttribute('aria-hidden', 'true');
-        metaSep.textContent = '·';
-        const duration = document.createElement('span');
-        duration.className = 'scene-divider-duration';
-        duration.dataset.empty = 'true';
-        duration.textContent = '0s';
-        meta.append(shotCount, metaSep, duration);
-        label.appendChild(labelText);
-        label.appendChild(meta);
-
-        const lineRight = document.createElement('div');
-        lineRight.className = 'scene-divider-line scene-divider-drag-zone';
-        lineRight.title = '拖动调整场顺序';
-
-        const deleteBtn = document.createElement('button');
-        deleteBtn.type = 'button';
-        deleteBtn.className = 'scene-divider-delete-btn';
-        deleteBtn.title = '删除场划分线';
-        deleteBtn.setAttribute('aria-label', '删除场划分线');
+        const divider = el('div', 'scene-divider', '', { 'data-collapsed': 'false', 'data-card-id': normalizeCardId(dividerData?.cardId) || createStableCardId('div-') });
+        const toggleBtn = el('button', 'scene-divider-toggle-btn', '▾', { type: 'button', title: '折叠该场', 'aria-label': '折叠该场', 'aria-expanded': 'true' });
+        const lineLeft = el('div', 'scene-divider-line scene-divider-drag-zone', '', { title: '拖动调整场顺序' });
+        const lineRight = el('div', 'scene-divider-line scene-divider-drag-zone', '', { title: '拖动调整场顺序' });
+        const label = el('div', 'scene-divider-label');
+        const labelText = el('span', 'scene-divider-label-text', normalizeSceneDividerLabel(dividerData?.label || ''), {
+            contenteditable: editorReadOnly ? 'false' : 'true', 'aria-readonly': editorReadOnly ? 'true' : 'false',
+            'data-placeholder': '点击添加场次描述', role: 'textbox', 'aria-label': '场次描述'
+        });
+        const meta = el('span', 'scene-divider-meta');
+        meta.append(el('span', 'scene-divider-shot-count', '0镜'), el('span', 'scene-divider-meta-sep', '·', { 'aria-hidden': 'true' }), el('span', 'scene-divider-duration', '0s', { 'data-empty': 'true' }));
+        label.append(labelText, meta);
+        const deleteBtn = el('button', 'scene-divider-delete-btn', '', { type: 'button', title: '删除场划分线', 'aria-label': '删除场划分线' });
         deleteBtn.innerHTML = '&times;';
-
-        const initialLabel = normalizeSceneDividerLabel(dividerData?.label || '');
-        if (initialLabel) {
-            labelText.textContent = initialLabel;
-        }
-
-        toggleBtn.addEventListener('click', (event) => {
-            event.stopPropagation();
-            const nextCollapsed = divider.dataset.collapsed !== 'true';
-            applySceneDividerCollapsedState(divider, nextCollapsed, true);
-        });
-
-        // 手机查看模式：点整条分割线也能折叠/展开该场，方便单手操作
-        divider.addEventListener('click', (event) => {
-            if (!isMobileView) return;
-            if (event.target.closest('.scene-divider-toggle-btn, .scene-divider-delete-btn')) return;
-            const nextCollapsed = divider.dataset.collapsed !== 'true';
-            applySceneDividerCollapsedState(divider, nextCollapsed, true);
-        });
-
-        labelText.addEventListener('keydown', (event) => {
-            if (editorReadOnly) {
-                return;
-            }
-            if (event.key === 'Enter') {
-                event.preventDefault();
-                labelText.blur();
-            }
-        });
+        const toggleCollapsed = () => applySceneDividerCollapsedState(divider, divider.dataset.collapsed !== 'true', true);
+        toggleBtn.addEventListener('click', (e) => { e.stopPropagation(); toggleCollapsed(); });
+        divider.addEventListener('click', (e) => { if (isMobileView && !e.target.closest('.scene-divider-toggle-btn, .scene-divider-delete-btn')) toggleCollapsed(); });
         const dividerHistoryKey = `scene-divider-label:${++editorCardKeySequence}`;
-        labelText.addEventListener('blur', () => {
-            if (editorReadOnly) {
-                return;
-            }
-            const normalized = normalizeSceneDividerLabel(labelText.textContent || '');
-            labelText.textContent = normalized;
+        labelText.addEventListener('keydown', (e) => { if (!editorReadOnly && e.key === 'Enter') { e.preventDefault(); labelText.blur(); } });
+        const syncLabelChange = (seal) => {
+            if (editorReadOnly) return;
+            if (seal) labelText.textContent = normalizeSceneDividerLabel(labelText.textContent || '');
             scheduleSyncSceneHeaderInputByViewport();
             if (!isRestoringState) {
                 commitEditorChange('修改场次标题', { mergeKey: dividerHistoryKey, immediate: false });
-                sealHistoryInput();
+                if (seal) sealHistoryInput();
             }
-        });
-        labelText.addEventListener('input', () => {
-            if (editorReadOnly) {
-                return;
-            }
-            scheduleSyncSceneHeaderInputByViewport();
-            if (!isRestoringState) {
-                commitEditorChange('修改场次标题', { mergeKey: dividerHistoryKey, immediate: false });
-            }
-        });
-        label.addEventListener('click', () => {
-            if (editorReadOnly) {
-                return;
-            }
-            labelText.focus();
-        });
-
-        deleteBtn.addEventListener('click', (event) => {
-            event.stopPropagation();
-            const sceneCards = getFollowingSceneCards(divider);
-            if (sceneCards.length > 0) {
-                const confirmed = window.confirm('确认删除这个场分界线？');
-                if (!confirmed) {
-                    return;
-                }
-            }
-            divider.style.opacity = '0';
-            divider.style.transform = 'translateY(-5px)';
+        };
+        labelText.addEventListener('blur', () => syncLabelChange(true));
+        labelText.addEventListener('input', () => syncLabelChange(false));
+        label.addEventListener('click', () => { if (!editorReadOnly) labelText.focus(); });
+        deleteBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            if (getFollowingSceneCards(divider).length > 0 && !window.confirm('确认删除这个场分界线？')) return;
+            divider.style.opacity = '0'; divider.style.transform = 'translateY(-5px)';
             registerPendingDeletionTask(180, () => {
-                if (divider.isConnected) {
-                    divider.remove();
-                }
-                removeOnlyLeadingSceneDividerIfNeeded();
-                updateShotNumbers();
-                commitEditorChange('删除场分界线');
+                if (divider.isConnected) divider.remove();
+                removeOnlyLeadingSceneDividerIfNeeded(); updateShotNumbers(); commitEditorChange('删除场分界线');
             });
         });
-
-        divider.appendChild(toggleBtn);
-        divider.appendChild(lineLeft);
-        divider.appendChild(label);
-        divider.appendChild(lineRight);
-        divider.appendChild(deleteBtn);
-
+        divider.append(toggleBtn, lineLeft, label, lineRight, deleteBtn);
         if (animate) {
-            divider.style.opacity = '0';
-            divider.style.transform = 'translateY(8px)';
-            divider.style.transition = 'opacity 0.24s ease, transform 0.24s ease';
-            requestAnimationFrame(() => {
-                divider.style.opacity = '1';
-                divider.style.transform = 'translateY(0)';
-            });
+            Object.assign(divider.style, { opacity: '0', transform: 'translateY(8px)', transition: 'opacity 0.24s ease, transform 0.24s ease' });
+            requestAnimationFrame(() => { divider.style.opacity = '1'; divider.style.transform = 'translateY(0)'; });
         }
-
         return divider;
     }
-
     function addSceneDivider(options = {}) {
-        const {
-            animate = true,
-            shouldSave = true,
-            insertAtTop = false,
-            dividerData = null
-        } = options;
-
+        const { animate = true, shouldSave = true, insertAtTop = false, dividerData = null } = options;
         const divider = createSceneDividerElement(animate, dividerData);
-        if (insertAtTop) {
-            prependStoryboardItem(divider);
-        } else {
-            appendStoryboardItem(divider);
-        }
-
-        const collapsed = Boolean(dividerData && typeof dividerData === 'object' && dividerData.collapsed);
-        applySceneDividerCollapsedState(divider, collapsed, false);
-        if (!isRestoringState) {
-            updateShotNumbers();
-        }
-        if (shouldSave && !isRestoringState) {
-            commitEditorChange('添加场分界线');
-        }
+        if (insertAtTop) prependStoryboardItem(divider); else appendStoryboardItem(divider);
+        applySceneDividerCollapsedState(divider, Boolean(dividerData && typeof dividerData === 'object' && dividerData.collapsed), false);
+        if (!isRestoringState) updateShotNumbers();
+        if (shouldSave && !isRestoringState) commitEditorChange('添加场分界线');
         return divider;
     }
 
     function serializeCard(card) {
-        const colorWrapper = card.querySelector('.color-picker-wrapper');
-        const vfxCheckbox = card.querySelector('.vfx-checkbox input[type="checkbox"]');
-        const shotTimeInput = card.querySelector('.shot-time-input');
-        const checkedMove = card.querySelector('.shot-camera-move input[type="radio"]:checked');
-        const actionText = card.querySelector('.text-action');
-        const shotSizeSelect = card.querySelector('.shot-size-select');
-        const cameraMovementSelect = card.querySelector('.camera-movement-select');
-        const dialogueText = card.querySelector('.text-dialogue');
-        const preview = card.querySelector('.shot-image-preview');
+        const q = (sel) => card.querySelector(sel);
+        const actionText = q('.text-action'), dialogueText = q('.text-dialogue'), preview = q('.shot-image-preview');
+        const shotTimeInput = q('.shot-time-input');
         const hasImage = preview?.style.display !== 'none' && Boolean(preview?.getAttribute('src'));
-
         return {
             shotUnitId: String(card.dataset.shotUnitId || '').trim() || createShotUnitId(),
             cardId: String(card.dataset.cardId || '').trim(),
-            headerColor: colorWrapper?.dataset.color || '',
-            vfx: Boolean(vfxCheckbox?.checked),
-            timeRange: (typeof shotTimeInput?.value === 'string' ? shotTimeInput.value.trim() : '')
-                || card.dataset.legacyTimeRange
-                || '',
-            move: checkedMove?.value || 'Static固定',
+            headerColor: q('.color-picker-wrapper')?.dataset.color || '',
+            vfx: Boolean(q('.vfx-checkbox input[type="checkbox"]')?.checked),
+            timeRange: (typeof shotTimeInput?.value === 'string' ? shotTimeInput.value.trim() : '') || card.dataset.legacyTimeRange || '',
+            move: q('.shot-camera-move input[type="radio"]:checked')?.value || 'Static固定',
             action: getEditablePlainText(actionText),
-            shotSize: shotSizeSelect?.value || '',
-            cameraMovement: cameraMovementSelect?.value || '',
+            shotSize: q('.shot-size-select')?.value || '',
+            cameraMovement: q('.camera-movement-select')?.value || '',
             camera: card.dataset.legacyCamera || '',
             dialogue: getEditablePlainText(dialogueText),
             actionHtml: getEditableFieldHtml(actionText),
@@ -3398,671 +1496,381 @@ document.addEventListener('DOMContentLoaded', async () => {
         };
     }
 
-    function cloneHistoryValue(value) {
-        if (typeof structuredClone === 'function') {
-            return structuredClone(value);
-        }
-        return JSON.parse(JSON.stringify(value));
-    }
-
-    function getActiveHistoryView() {
-        if (rundownView && !rundownView.classList.contains('hidden')) {
-            return 'rundown';
-        }
-        if (editorView && !editorView.classList.contains('hidden')) {
-            return 'editor';
-        }
-        return 'home';
-    }
+    const cloneHistoryValue = (value) => (typeof structuredClone === 'function' ? structuredClone(value) : JSON.parse(JSON.stringify(value)));
+    const getActiveHistoryView = () => (rundownView && !rundownView.classList.contains('hidden') ? 'rundown' : (editorView && !editorView.classList.contains('hidden') ? 'editor' : 'home'));
+    const trackImageCachePromise = (p) => { if (p) { pendingImageCachePromises.add(p); p.finally(() => pendingImageCachePromises.delete(p)); } };
 
     function syncKnownServerImageIds(shots) {
         knownServerImageIds.clear();
-        (Array.isArray(shots) ? shots : []).forEach((shot) => {
-            if (!shot || isSceneDividerShot(shot)) {
-                return;
-            }
-            const imageId = typeof shot.imageId === 'string' ? shot.imageId.trim() : '';
-            if (shot.hasImage && imageId) {
-                knownServerImageIds.add(imageId);
-            }
-        });
-    }
-
-    function trackImageCachePromise(promise) {
-        if (!promise) {
-            return;
-        }
-        pendingImageCachePromises.add(promise);
-        promise.finally(() => {
-            pendingImageCachePromises.delete(promise);
+        (Array.isArray(shots) ? shots : []).forEach((s) => {
+            const id = !s || isSceneDividerShot(s) ? '' : String(s.imageId || '').trim();
+            if (s?.hasImage && id) knownServerImageIds.add(id);
         });
     }
 
     function queueCardImagesForRecovery(cardsOrEntries) {
-        const items = Array.isArray(cardsOrEntries) ? cardsOrEntries : [cardsOrEntries];
-        items.forEach((item) => {
-            if (!item) {
-                return;
-            }
-            let imageId = '';
-            let imageSrc = '';
-            let imageElement = null;
-            if (item instanceof Element) {
-                imageId = String(item.dataset.imageId || '').trim();
-                imageElement = item.querySelector('.shot-image-preview');
-                imageSrc = imageElement?.style.display !== 'none' ? (imageElement?.src || '') : '';
-            } else {
-                imageId = String(item.imageId || '').trim();
-                imageSrc = typeof item.imageSrc === 'string' ? item.imageSrc : '';
-                imageElement = item.imageElement || null;
-            }
-            if (!imageId) {
-                return;
-            }
-            // 一旦图片准备被移除或替换，先移出已知服务端集合，防止飞行中 PUT 导致的竞态。
+        (Array.isArray(cardsOrEntries) ? cardsOrEntries : [cardsOrEntries]).forEach((item) => {
+            if (!item) return;
+            const isEl = item instanceof Element;
+            const imageElement = isEl ? item.querySelector('.shot-image-preview') : (item.imageElement || null);
+            const imageId = String((isEl ? item.dataset.imageId : item.imageId) || '').trim();
+            const imageSrc = isEl ? (imageElement?.style.display !== 'none' ? (imageElement?.src || '') : '') : (typeof item.imageSrc === 'string' ? item.imageSrc : '');
+            if (!imageId) return;
             knownServerImageIds.delete(imageId);
-            if (!imageSrc || imageRecoveryCache.has(imageId)) {
-                return;
+            if (imageSrc && !imageRecoveryCache.has(imageId)) {
+                trackImageCachePromise(cacheImageSourceToRecovery(imageRecoveryCache, { imageId, imageSrc, imageElement }).catch(() => false));
             }
-            trackImageCachePromise(
-                cacheImageSourceToRecovery(imageRecoveryCache, { imageId, imageSrc, imageElement }).catch(() => false)
-            );
         });
     }
 
     function buildHistorySnapshot() {
         const raw = buildStateSnapshot();
         const shots = (Array.isArray(raw.shots) ? raw.shots : []).map((shot) => {
-            if (!shot || isSceneDividerShot(shot)) {
-                return { ...shot };
-            }
-            const copy = { ...shot };
-            const imageId = typeof copy.imageId === 'string' ? copy.imageId.trim() : '';
-            if (copy.hasImage && imageId) {
-                if (typeof copy.imageSrc === 'string' && copy.imageSrc.startsWith('data:image/')) {
-                    imageRecoveryCache.set(imageId, copy.imageSrc);
-                }
-                copy.imageId = imageId;
-                copy.imageSrc = '';
-                copy.hasImage = true;
-            } else {
-                copy.imageId = '';
-                copy.imageSrc = '';
-                copy.hasImage = false;
-            }
-            return copy;
+            if (!shot || isSceneDividerShot(shot)) return { ...shot };
+            const imageId = typeof shot.imageId === 'string' ? shot.imageId.trim() : '';
+            if (!shot.hasImage || !imageId) return { ...shot, imageId: '', imageSrc: '', hasImage: false };
+            if (typeof shot.imageSrc === 'string' && shot.imageSrc.startsWith('data:image/')) imageRecoveryCache.set(imageId, shot.imageSrc);
+            return { ...shot, imageId, imageSrc: '', hasImage: true };
         });
-        return {
-            name: raw.name,
-            scene: raw.scene,
-            aspectRatio: raw.aspectRatio,
-            shots,
-            rundown: cloneHistoryValue(raw.rundown || { version: 1, days: [] })
-        };
+        return { name: raw.name, scene: raw.scene, aspectRatio: raw.aspectRatio, shots, rundown: cloneHistoryValue(raw.rundown || { version: 1, days: [] }) };
     }
 
     function materializeSnapshotForRender(snapshot) {
         const projectId = currentProjectId;
         const shots = (Array.isArray(snapshot?.shots) ? snapshot.shots : []).map((shot) => {
-            if (!shot || isSceneDividerShot(shot)) {
-                return { ...shot };
-            }
-            const copy = { ...shot };
-            const imageId = typeof copy.imageId === 'string' ? copy.imageId.trim() : '';
-            if (copy.hasImage && imageId) {
-                if (knownServerImageIds.has(imageId) && projectId) {
-                    copy.imageSrc = `/api/projects/${projectId}/images/${encodeURIComponent(imageId)}`;
-                } else if (imageRecoveryCache.has(imageId)) {
-                    copy.imageSrc = imageRecoveryCache.get(imageId);
-                } else if (projectId) {
-                    copy.imageSrc = `/api/projects/${projectId}/images/${encodeURIComponent(imageId)}`;
-                } else {
-                    copy.hasImage = false;
-                    copy.imageId = '';
-                    copy.imageSrc = '';
-                }
-            } else {
-                copy.hasImage = false;
-                copy.imageId = '';
-                copy.imageSrc = '';
-            }
-            return copy;
+            if (!shot || isSceneDividerShot(shot)) return { ...shot };
+            const imageId = typeof shot.imageId === 'string' ? shot.imageId.trim() : '';
+            if (!shot.hasImage || !imageId) return { ...shot, hasImage: false, imageId: '', imageSrc: '' };
+            const imageSrc = (knownServerImageIds.has(imageId) && projectId)
+                ? `/api/projects/${projectId}/images/${encodeURIComponent(imageId)}`
+                : (imageRecoveryCache.get(imageId) || (projectId ? `/api/projects/${projectId}/images/${encodeURIComponent(imageId)}` : ''));
+            return imageSrc ? { ...shot, imageId, imageSrc, hasImage: true } : { ...shot, hasImage: false, imageId: '', imageSrc: '' };
         });
-        return {
-            name: snapshot?.name || '',
-            scene: snapshot?.scene || '',
-            aspectRatio: snapshot?.aspectRatio || '16/9',
-            shots,
-            rundown: cloneHistoryValue(snapshot?.rundown || { version: 1, days: [] })
-        };
+        return { name: snapshot?.name || '', scene: snapshot?.scene || '', aspectRatio: snapshot?.aspectRatio || '16/9', shots, rundown: cloneHistoryValue(snapshot?.rundown || { version: 1, days: [] }) };
     }
 
     function updateHistoryButtons() {
         const editable = Boolean(currentProjectId && !editorReadOnly && !saveConflictActive);
-        const editorState = projectHistory.getState('editor');
-        const rundownState = projectHistory.getState('rundown');
-
-        const editorUndoTitle = editorState.canUndo && editorState.undoLabel
-            ? `撤销：${editorState.undoLabel} (${UNDO_SHORTCUT_LABEL})`
-            : `撤销 (${UNDO_SHORTCUT_LABEL})`;
-        const editorRedoTitle = editorState.canRedo && editorState.redoLabel
-            ? `重做：${editorState.redoLabel} (${REDO_SHORTCUT_LABEL})`
-            : `重做 (${REDO_SHORTCUT_LABEL})`;
-        if (undoBtn) {
-            undoBtn.disabled = !editable || !editorState.canUndo;
-            undoBtn.title = editorUndoTitle;
-            undoBtn.setAttribute('aria-label', editorUndoTitle);
-        }
-        if (redoBtn) {
-            redoBtn.disabled = !editable || !editorState.canRedo;
-            redoBtn.title = editorRedoTitle;
-            redoBtn.setAttribute('aria-label', editorRedoTitle);
-        }
-
-        const rundownUndoTitle = rundownState.canUndo && rundownState.undoLabel
-            ? `撤销：${rundownState.undoLabel} (${UNDO_SHORTCUT_LABEL})`
-            : `撤销 (${UNDO_SHORTCUT_LABEL})`;
-        const rundownRedoTitle = rundownState.canRedo && rundownState.redoLabel
-            ? `重做：${rundownState.redoLabel} (${REDO_SHORTCUT_LABEL})`
-            : `重做 (${REDO_SHORTCUT_LABEL})`;
+        const editorState = projectHistory.getState('editor'), rundownState = projectHistory.getState('rundown');
+        const fmt = (verb, shortcut, ok, label) => (ok && label ? `${verb}：${label} (${shortcut})` : `${verb} (${shortcut})`);
+        const sync = (btn, ok, title) => { if (btn) { btn.disabled = !editable || !ok; btn.title = title; btn.setAttribute('aria-label', title); } };
+        sync(undoBtn, editorState.canUndo, fmt('撤销', UNDO_SHORTCUT_LABEL, editorState.canUndo, editorState.undoLabel));
+        sync(redoBtn, editorState.canRedo, fmt('重做', REDO_SHORTCUT_LABEL, editorState.canRedo, editorState.redoLabel));
         rundownController.setHistoryState({
-            canUndo: editable && rundownState.canUndo,
-            canRedo: editable && rundownState.canRedo,
-            undoTitle: rundownUndoTitle,
-            redoTitle: rundownRedoTitle
+            canUndo: editable && rundownState.canUndo, canRedo: editable && rundownState.canRedo,
+            undoTitle: fmt('撤销', UNDO_SHORTCUT_LABEL, rundownState.canUndo, rundownState.undoLabel),
+            redoTitle: fmt('重做', REDO_SHORTCUT_LABEL, rundownState.canRedo, rundownState.redoLabel)
         });
     }
-
-    function cancelPendingDeletionTasks() {
-        pendingDeletionTasks.forEach((task) => {
-            clearTimeout(task.timerId);
-        });
-        pendingDeletionTasks.clear();
-    }
-
+    const cancelPendingDeletionTasks = () => { pendingDeletionTasks.forEach((t) => clearTimeout(t.timerId)); pendingDeletionTasks.clear(); };
     function flushPendingDeletionTasks() {
-        if (pendingDeletionTasks.size === 0) {
-            return;
-        }
+        if (pendingDeletionTasks.size === 0) return;
         const tasks = Array.from(pendingDeletionTasks);
         pendingDeletionTasks.clear();
-        tasks.forEach((task) => {
-            clearTimeout(task.timerId);
-            task.flush();
-        });
+        tasks.forEach((t) => { clearTimeout(t.timerId); t.flush(); });
     }
-
     function registerPendingDeletionTask(delayMs, flush) {
-        const task = {
-            timerId: null,
-            flush: () => {
-                if (!pendingDeletionTasks.has(task)) {
-                    return;
-                }
-                pendingDeletionTasks.delete(task);
-                flush();
-            }
-        };
-        task.timerId = setTimeout(() => {
-            task.flush();
-        }, delayMs);
+        const task = { timerId: null, flush: () => { if (pendingDeletionTasks.delete(task)) flush(); } };
+        task.timerId = setTimeout(() => task.flush(), delayMs);
         pendingDeletionTasks.add(task);
         return task;
     }
-
-    function clearPendingHistoryInputTimer() {
-        if (historyInputTimer) {
-            clearTimeout(historyInputTimer);
-            historyInputTimer = null;
-        }
-        pendingHistoryInputMeta = null;
-    }
-
+    const clearPendingHistoryInputTimer = () => { if (historyInputTimer) { clearTimeout(historyInputTimer); historyInputTimer = null; } pendingHistoryInputMeta = null; };
     function flushPendingHistoryInput({ seal = true } = {}) {
-        if (historyInputTimer) {
-            clearTimeout(historyInputTimer);
-            historyInputTimer = null;
-        }
         const meta = pendingHistoryInputMeta;
-        pendingHistoryInputMeta = null;
+        clearPendingHistoryInputTimer();
         if (meta && !isRestoringState && currentProjectId && !editorReadOnly && !saveConflictActive) {
-            projectHistory.record(buildHistorySnapshot(), {
-                label: meta.label,
-                view: meta.view,
-                mergeKey: meta.mergeKey,
-                immediate: false
-            });
+            projectHistory.record(buildHistorySnapshot(), { label: meta.label, view: meta.view, mergeKey: meta.mergeKey, immediate: false });
         }
-        if (seal) {
-            projectHistory.seal();
-        }
+        if (seal) projectHistory.seal();
     }
-
-    function sealHistoryInput() {
-        flushPendingHistoryInput({ seal: true });
-    }
-
+    const sealHistoryInput = () => flushPendingHistoryInput({ seal: true });
     function recordHistoryCheckpoint(label, options = {}) {
-        if (isRestoringState || !currentProjectId || editorReadOnly || saveConflictActive) {
-            return;
-        }
+        if (isRestoringState || !currentProjectId || editorReadOnly || saveConflictActive || projectHistory.isInTransaction()) return;
         const view = options.view === 'rundown' ? 'rundown' : 'editor';
         const mergeKey = typeof options.mergeKey === 'string' && options.mergeKey ? options.mergeKey : null;
-        const immediate = options.immediate === true || !mergeKey;
-
-        if (projectHistory.isInTransaction()) {
-            return;
-        }
-
-        if (immediate) {
+        if (options.immediate === true || !mergeKey) {
             flushPendingHistoryInput({ seal: true });
-            projectHistory.record(buildHistorySnapshot(), {
-                label,
-                view,
-                mergeKey: null,
-                immediate: true
-            });
-            return;
+            return projectHistory.record(buildHistorySnapshot(), { label, view, mergeKey: null, immediate: true });
         }
-
-        if (pendingHistoryInputMeta && (pendingHistoryInputMeta.mergeKey !== mergeKey || pendingHistoryInputMeta.view !== view)) {
-            flushPendingHistoryInput({ seal: true });
-        }
-
+        if (pendingHistoryInputMeta && (pendingHistoryInputMeta.mergeKey !== mergeKey || pendingHistoryInputMeta.view !== view)) flushPendingHistoryInput({ seal: true });
         pendingHistoryInputMeta = { label, view, mergeKey };
-        if (historyInputTimer) {
-            clearTimeout(historyInputTimer);
-        }
+        if (historyInputTimer) clearTimeout(historyInputTimer);
         historyInputTimer = setTimeout(() => {
-            historyInputTimer = null;
             const meta = pendingHistoryInputMeta;
-            pendingHistoryInputMeta = null;
-            if (!meta || isRestoringState || !currentProjectId || editorReadOnly || saveConflictActive) {
-                return;
+            historyInputTimer = pendingHistoryInputMeta = null;
+            if (meta && !isRestoringState && currentProjectId && !editorReadOnly && !saveConflictActive) {
+                projectHistory.record(buildHistorySnapshot(), { label: meta.label, view: meta.view, mergeKey: meta.mergeKey, immediate: false });
             }
-            projectHistory.record(buildHistorySnapshot(), {
-                label: meta.label,
-                view: meta.view,
-                mergeKey: meta.mergeKey,
-                immediate: false
-            });
         }, 240);
     }
-
-    function commitEditorChange(label, options = {}) {
-        recordHistoryCheckpoint(label, { view: 'editor', ...options });
-        scheduleSaveState();
-    }
-
+    const commitEditorChange = (label, options = {}) => { recordHistoryCheckpoint(label, { view: 'editor', ...options }); scheduleSaveState(); };
     function runEditorTransaction(label, action) {
-        if (isRestoringState || !currentProjectId || editorReadOnly || saveConflictActive) {
-            return action();
-        }
-        flushPendingDeletionTasks();
-        flushPendingHistoryInput({ seal: true });
+        if (isRestoringState || !currentProjectId || editorReadOnly || saveConflictActive) return action();
+        flushPendingDeletionTasks(); flushPendingHistoryInput({ seal: true });
         projectHistory.beginTransaction({ label, view: 'editor' });
-        try {
-            return action();
-        } finally {
-            const changed = projectHistory.endTransaction(() => buildHistorySnapshot(), { label, view: 'editor' });
-            if (changed) {
-                scheduleSaveState();
-            }
-        }
+        try { return action(); } finally { if (projectHistory.endTransaction(() => buildHistorySnapshot(), { label, view: 'editor' })) scheduleSaveState(); }
     }
-
     function resetProjectHistoryState() {
-        cancelPendingDeletionTasks();
-        clearPendingHistoryInputTimer();
-        pendingImageCachePromises.clear();
-        imageRecoveryCache.clear();
-        knownServerImageIds.clear();
-        projectHistory.clear();
-        updateHistoryButtons();
+        cancelPendingDeletionTasks(); clearPendingHistoryInputTimer();
+        pendingImageCachePromises.clear(); imageRecoveryCache.clear(); knownServerImageIds.clear();
+        projectHistory.clear(); updateHistoryButtons();
     }
 
-    function applyHistorySnapshot(result, direction) {
-        if (!result || !result.snapshot || !currentProjectId) {
+    // 个人增量撤销 / 重做
+    function indexItemsByCardId(shots, skipDividers = false) {
+        const map = new Map();
+        (Array.isArray(shots) ? shots : []).forEach((item) => {
+            if (!item || (skipDividers && isSceneDividerShot(item))) return;
+            const id = normalizeCardId(item.cardId);
+            if (id && !map.has(id)) map.set(id, item);
+        });
+        return map;
+    }
+
+    function setCardImageDisplay(card, { imageId = '', imageSrc = '', hasImage = false } = {}) {
+        const preview = card.querySelector('.shot-image-preview'), placeholder = card.querySelector('.image-placeholder'), container = card.querySelector('.shot-image-container');
+        if (hasImage && imageSrc) {
+            if (imageId) card.dataset.imageId = imageId;
+            else delete card.dataset.imageId;
+            if (preview) {
+                if (preview.getAttribute('src') !== imageSrc) preview.src = imageSrc;
+                preview.style.display = 'block';
+            }
+            if (placeholder) placeholder.style.display = 'none';
+            container?.classList.add('has-image');
             return;
         }
-        const activeView = getActiveHistoryView();
-        const scrollX = window.scrollX;
-        const scrollY = window.scrollY;
-        const materialized = materializeSnapshotForRender(result.snapshot);
-
-        closeAllColorPalettes();
-        hideTextColorPalette();
-        addDropdownMenu.classList.remove('show');
-        exportDropdownMenu.classList.remove('show');
-        exportDropdownToggle.setAttribute('aria-expanded', 'false');
-
-        renderEditorSnapshot(materialized, { seedEmptyProject: false });
-        currentRundown = materialized.rundown;
-        if (currentProject) {
-            currentProject = {
-                ...currentProject,
-                name: materialized.name,
-                scene: materialized.scene,
-                aspectRatio: materialized.aspectRatio,
-                shots: materialized.shots,
-                rundown: currentRundown
-            };
-        }
-        if (activeView === 'rundown') {
-            rundownController.applyRundownState(currentRundown, currentProject);
-        } else {
-            rundownController.acceptSavedRundown(currentRundown);
-        }
-
-        scheduleSaveState();
-        updateHistoryButtons();
-
-        requestAnimationFrame(() => {
-            window.scrollTo(scrollX, scrollY);
-        });
-
-        const verb = direction === 'redo' ? '已重做' : '已撤销';
-        const scopePrefix = activeView === 'editor' && result.view === 'rundown' ? '（拍摄计划）' : '';
-        showClipboardToast(`${verb}${scopePrefix}：${result.label}`);
+        delete card.dataset.imageId;
+        if (preview) { if (preview.getAttribute('src')) preview.src = ''; preview.style.display = 'none'; }
+        if (placeholder) placeholder.style.display = 'flex';
+        container?.classList.remove('has-image');
     }
-
-    // =========================================================
-    // 个人增量撤销 / 重做：只把「本人这一步」的补丁应用到 DOM
-    // =========================================================
 
     function extractDeltaLockKeys(deltaOps) {
         const keys = new Set();
         (Array.isArray(deltaOps) ? deltaOps : []).forEach((op) => {
             if (!op || typeof op.type !== 'string') return;
-            if (op.type === 'update-meta') {
-                keys.add('meta');
-                return;
-            }
-            if (op.type === 'upsert-item') {
-                const cardId = normalizeCardId(op.item?.cardId);
-                if (cardId) keys.add(`card:${cardId}`);
-                return;
-            }
-            if (op.type === 'delete-items') {
-                (op.cardIds || []).forEach((id) => {
-                    const cardId = normalizeCardId(id);
-                    if (cardId) keys.add(`card:${cardId}`);
-                });
-                return;
-            }
-            if (op.type === 'reorder-items') {
-                keys.add('order');
-                return;
-            }
-            if (op.type === 'update-rundown') {
-                keys.add('rundown');
-            }
+            if (op.type === 'update-meta') keys.add('meta');
+            else if (op.type === 'upsert-item') { const id = normalizeCardId(op.item?.cardId); if (id) keys.add(`card:${id}`); }
+            else if (op.type === 'delete-items') (op.cardIds || []).forEach((id) => { const nid = normalizeCardId(id); if (nid) keys.add(`card:${nid}`); });
+            else if (op.type === 'reorder-items') keys.add('order');
+            else if (op.type === 'update-rundown') keys.add('rundown');
         });
         return keys;
     }
 
     function findBlockingRemoteLockKey(deltaOps) {
-        const keys = extractDeltaLockKeys(deltaOps);
-        for (const key of keys) {
-            if (remoteItemLocks.has(key)) {
-                return key;
-            }
+        for (const key of extractDeltaLockKeys(deltaOps)) if (remoteItemLocks.has(key)) return key;
+        return '';
+    }
+
+    function findRemoteModifiedCardConflict(deltaOps, baseSnapshot, syncedSnapshot) {
+        if (!syncedSnapshot) return '';
+        const touchedIds = new Set();
+        (Array.isArray(deltaOps) ? deltaOps : []).forEach((op) => {
+            if (op?.type === 'upsert-item') { const id = normalizeCardId(op.item?.cardId); if (id) touchedIds.add(id); }
+            else if (op?.type === 'delete-items') (op.cardIds || []).forEach((id) => { const nid = normalizeCardId(id); if (nid) touchedIds.add(nid); });
+        });
+        if (touchedIds.size === 0) return '';
+        const baseById = indexItemsByCardId(baseSnapshot?.shots), syncedById = indexItemsByCardId(syncedSnapshot?.shots);
+        for (const cardId of touchedIds) {
+            const baseItem = baseById.get(cardId), syncedItem = syncedById.get(cardId);
+            if (baseItem && syncedItem) { if (!itemsContentEqualLocal(baseItem, syncedItem)) return cardId; }
+            else if ((!baseItem && syncedItem) || (baseItem && !syncedItem && !hasUnsavedChanges)) return cardId;
         }
         return '';
     }
 
     function getStoryboardContentNodes() {
-        if (!storyboardGrid) return [];
-        return Array.from(storyboardGrid.children).filter((node) => (
-            node.classList.contains('shot-card') || node.classList.contains('scene-divider')
-        ));
+        return storyboardGrid ? Array.from(storyboardGrid.children).filter((n) => n.classList.contains('shot-card') || n.classList.contains('scene-divider')) : [];
     }
+    const createStoryboardItemForData = (item) => (isSceneDividerShot(item) ? addSceneDivider({ animate: false, shouldSave: false, dividerData: item }) : addShot(false, item));
 
-    function createStoryboardItemForData(item) {
-        if (isSceneDividerShot(item)) {
-            return addSceneDivider({ animate: false, shouldSave: false, dividerData: item });
+    function hydrateShotCard(card, shotData = null) {
+        const q = (sel) => card.querySelector(sel);
+        const hasData = Boolean(shotData && typeof shotData === 'object');
+        applySceneHeaderColorToCard(card, hasData && typeof shotData.headerColor === 'string' && shotData.headerColor ? shotData.headerColor : DEFAULT_SCENE_HEADER_COLOR);
+        const vfx = q('.vfx-checkbox input[type="checkbox"]');
+        if (vfx) vfx.checked = Boolean(hasData && shotData.vfx);
+
+        const timeInput = q('.shot-time-input');
+        if (timeInput) {
+            const savedTime = hasData && typeof shotData.timeRange === 'string' ? shotData.timeRange.trim() : '';
+            const normalized = normalizeSavedShotDuration(savedTime);
+            timeInput.value = normalized;
+            if (savedTime && !normalized) {
+                card.dataset.legacyTimeRange = savedTime;
+                timeInput.placeholder = '需重填';
+                timeInput.title = `旧格式时长“${savedTime}”未计入总时长，请按秒数重填。`;
+            } else {
+                delete card.dataset.legacyTimeRange;
+                timeInput.placeholder = '时长';
+                timeInput.removeAttribute('title');
+            }
         }
-        return addShot(false, item);
+        if (hasData && typeof shotData.move === 'string') {
+            const radio = Array.from(card.querySelectorAll('.shot-camera-move input[type="radio"]')).find((r) => r.value === shotData.move);
+            if (radio) radio.checked = true;
+        }
+        const legacyCamera = hasData && typeof shotData.camera === 'string' ? shotData.camera : '';
+        if (hasData) {
+            card.dataset.legacyCamera = legacyCamera;
+            card.dataset.legacyCameraHtml = typeof shotData.cameraHtml === 'string' ? shotData.cameraHtml : '';
+        } else {
+            delete card.dataset.legacyCamera;
+            delete card.dataset.legacyCameraHtml;
+        }
+        const sizeSel = q('.shot-size-select'), camSel = q('.camera-movement-select');
+        if (sizeSel) sizeSel.value = hasData ? resolveShotSelectValue(shotData.shotSize, legacyCamera, SHOT_SIZE_OPTIONS) : '';
+        if (camSel) camSel.value = hasData ? resolveShotSelectValue(shotData.cameraMovement, legacyCamera, CAMERA_MOVEMENT_OPTIONS) : '';
+        [q('.text-action'), q('.text-dialogue')].forEach((field, idx) => {
+            if (!field) return;
+            const html = hasData ? (idx === 0 ? shotData.actionHtml : shotData.dialogueHtml) : '';
+            const text = hasData ? (idx === 0 ? shotData.action : shotData.dialogue) : '';
+            setEditableFieldContent(field, typeof html === 'string' ? html : '', typeof text === 'string' ? text : '');
+        });
+        if (hasData) {
+            setCardImageDisplay(card, {
+                imageId: typeof shotData.imageId === 'string' ? shotData.imageId : '',
+                imageSrc: typeof shotData.imageSrc === 'string' ? shotData.imageSrc : '',
+                hasImage: Boolean(shotData.hasImage)
+            });
+        }
+        syncShotTimeInputSizerForCard(card);
+        syncShotCardDisplayState(card);
     }
 
     function updateStoryboardItemInPlace(existingEl, item) {
-        if (!existingEl || !existingEl.isConnected) {
-            return null;
+        if (!existingEl || !existingEl.isConnected) return null;
+        if (isSceneDividerShot(item) && existingEl.classList.contains('scene-divider')) {
+            const labelEl = existingEl.querySelector('.scene-divider-label-text');
+            if (labelEl) labelEl.textContent = normalizeSceneDividerLabel(item.label || '');
+            applySceneDividerCollapsedState(existingEl, Boolean(item.collapsed), false);
+            return existingEl;
+        }
+        if (!isSceneDividerShot(item) && existingEl.classList.contains('shot-card')) {
+            existingEl.dataset.shotUnitId = typeof item.shotUnitId === 'string' && item.shotUnitId.trim() ? item.shotUnitId.trim() : createShotUnitId();
+            hydrateShotCard(existingEl, item);
+            ['.text-action', '.text-dialogue'].forEach((sel) => autoResizeTextarea(existingEl.querySelector(sel)));
+            return existingEl;
         }
         const replacement = createStoryboardItemForData(item);
-        if (replacement && existingEl.isConnected) {
-            existingEl.replaceWith(replacement);
-        }
+        if (replacement && existingEl.isConnected) existingEl.replaceWith(replacement);
         return replacement;
     }
 
     function repositionStoryboardItem(node, op) {
         if (!node || node.parentElement !== storyboardGrid) return;
-        const others = getStoryboardContentNodes().filter((el) => el !== node);
-        const afterId = normalizeCardId(op?.afterCardId);
+        const others = getStoryboardContentNodes().filter((item) => item !== node);
+        const afterId = normalizeCardId(op?.afterCardId), beforeId = normalizeCardId(op?.beforeCardId);
         if (afterId) {
-            const index = others.findIndex((el) => normalizeCardId(el.dataset.cardId) === afterId);
-            if (index >= 0) {
-                const next = others[index + 1] || null;
-                if (next) storyboardGrid.insertBefore(node, next);
-                else appendStoryboardItem(node);
-                return;
-            }
+            const idx = others.findIndex((item) => normalizeCardId(item.dataset.cardId) === afterId);
+            if (idx >= 0) return others[idx + 1] ? storyboardGrid.insertBefore(node, others[idx + 1]) : appendStoryboardItem(node);
         }
-        const beforeId = normalizeCardId(op?.beforeCardId);
         if (beforeId) {
-            const target = others.find((el) => normalizeCardId(el.dataset.cardId) === beforeId);
-            if (target) {
-                storyboardGrid.insertBefore(node, target);
-                return;
-            }
+            const target = others.find((item) => normalizeCardId(item.dataset.cardId) === beforeId);
+            if (target) return storyboardGrid.insertBefore(node, target);
         }
-        const insertIndex = Number.isInteger(op?.insertIndex) ? op.insertIndex : -1;
-        if (insertIndex >= 0) {
-            const target = others[insertIndex] || null;
-            if (target) {
-                storyboardGrid.insertBefore(node, target);
-                return;
-            }
-        }
-        appendStoryboardItem(node);
+        const target = Number.isInteger(op?.insertIndex) && op.insertIndex >= 0 ? (others[op.insertIndex] || null) : null;
+        if (target) storyboardGrid.insertBefore(node, target);
+        else appendStoryboardItem(node);
     }
 
     function applyHistoryReorder(orderedCardIds) {
-        const ordered = (Array.isArray(orderedCardIds) ? orderedCardIds : [])
-            .map((id) => normalizeCardId(id))
-            .filter(Boolean);
-        if (ordered.length === 0) {
-            return;
-        }
+        const ordered = (Array.isArray(orderedCardIds) ? orderedCardIds : []).map(normalizeCardId).filter(Boolean);
+        if (ordered.length === 0) return;
         const byId = new Map();
-        getStoryboardContentNodes().forEach((node) => {
-            const id = normalizeCardId(node.dataset.cardId);
-            if (id && !byId.has(id)) byId.set(id, node);
-        });
-        const desired = ordered
-            .map((id) => byId.get(id))
-            .filter((node) => node && node.isConnected);
+        getStoryboardContentNodes().forEach((n) => { const id = normalizeCardId(n.dataset.cardId); if (id && !byId.has(id)) byId.set(id, n); });
+        const desired = ordered.map((id) => byId.get(id)).filter((n) => n && n.isConnected);
         desired.forEach((node, index) => {
             if (index === 0) {
                 const first = getStoryboardContentNodes()[0];
-                if (first === node) return;
-                if (first) storyboardGrid.insertBefore(node, first);
-                else appendStoryboardItem(node);
+                if (first !== node) first ? storyboardGrid.insertBefore(node, first) : appendStoryboardItem(node);
                 return;
             }
             const prev = desired[index - 1];
-            if (!prev) return;
-            if (node.previousElementSibling === prev) return;
-            storyboardGrid.insertBefore(node, prev.nextSibling);
+            if (prev && node.previousElementSibling !== prev) storyboardGrid.insertBefore(node, prev.nextSibling);
         });
     }
 
     function applyHistoryDeltaOps(deltaOps, result, direction) {
-        if (!currentProjectId || !result) {
-            return;
-        }
-        const ops = Array.isArray(deltaOps) ? deltaOps : [];
-        const scrollX = window.scrollX;
-        const scrollY = window.scrollY;
+        if (!currentProjectId || !result) return;
+        const { scrollX, scrollY } = window;
         let rundownTouched = false;
-
         isRestoringState = true;
         try {
-            ops.forEach((op) => {
+            (Array.isArray(deltaOps) ? deltaOps : []).forEach((op) => {
                 if (!op || typeof op.type !== 'string') return;
                 if (op.type === 'update-meta') {
-                    if (Object.prototype.hasOwnProperty.call(op, 'name') && projectInput) {
-                        projectInput.value = op.name || '';
-                    }
-                    if (Object.prototype.hasOwnProperty.call(op, 'scene') && sceneInput) {
-                        sceneInput.value = op.scene || '';
-                    }
-                    if (Object.prototype.hasOwnProperty.call(op, 'aspectRatio') && aspectRatioSelect) {
+                    if ('name' in op && projectInput) projectInput.value = op.name || '';
+                    if ('scene' in op && sceneInput) sceneInput.value = op.scene || '';
+                    if ('aspectRatio' in op && aspectRatioSelect) {
                         const target = op.aspectRatio || '16/9';
-                        const hasOption = Array.from(aspectRatioSelect.options).some((option) => option.value === target);
-                        aspectRatioSelect.value = hasOption ? target : '16/9';
+                        aspectRatioSelect.value = Array.from(aspectRatioSelect.options).some((o) => o.value === target) ? target : '16/9';
                         document.documentElement.style.setProperty('--shot-aspect', aspectRatioSelect.value);
                     }
-                    return;
-                }
-                if (op.type === 'delete-items') {
-                    const ids = new Set((op.cardIds || []).map((id) => normalizeCardId(id)).filter(Boolean));
-                    if (ids.size === 0) return;
-                    getStoryboardContentNodes().forEach((node) => {
-                        if (ids.has(normalizeCardId(node.dataset.cardId)) && node.isConnected) {
-                            node.remove();
-                        }
-                    });
-                    return;
-                }
-                if (op.type === 'upsert-item') {
-                    const item = op.item;
-                    const cardId = normalizeCardId(item?.cardId);
+                } else if (op.type === 'delete-items') {
+                    const ids = new Set((op.cardIds || []).map(normalizeCardId).filter(Boolean));
+                    if (ids.size > 0) getStoryboardContentNodes().forEach((n) => { if (ids.has(normalizeCardId(n.dataset.cardId)) && n.isConnected) n.remove(); });
+                } else if (op.type === 'upsert-item') {
+                    const cardId = normalizeCardId(op.item?.cardId);
                     if (!cardId) return;
-                    const existing = getStoryboardContentNodes().find(
-                        (node) => normalizeCardId(node.dataset.cardId) === cardId
-                    );
-                    if (existing) {
-                        updateStoryboardItemInPlace(existing, item);
-                        return;
-                    }
-                    const node = createStoryboardItemForData(item);
-                    repositionStoryboardItem(node, op);
-                    return;
-                }
-                if (op.type === 'reorder-items') {
-                    applyHistoryReorder(op.orderedCardIds);
-                    return;
-                }
-                if (op.type === 'update-rundown') {
-                    currentRundown = cloneHistoryValue(op.rundown || { version: 1, days: [] });
-                    rundownTouched = true;
-                }
+                    const existing = getStoryboardContentNodes().find((n) => normalizeCardId(n.dataset.cardId) === cardId);
+                    if (existing) updateStoryboardItemInPlace(existing, op.item);
+                    else repositionStoryboardItem(createStoryboardItemForData(op.item), op);
+                } else if (op.type === 'reorder-items') applyHistoryReorder(op.orderedCardIds);
+                else if (op.type === 'update-rundown') { currentRundown = cloneHistoryValue(op.rundown || { version: 1, days: [] }); rundownTouched = true; }
             });
-        } finally {
-            isRestoringState = false;
-        }
+        } finally { isRestoringState = false; }
 
-        if (currentProject) {
-            const domSnapshot = buildStateSnapshot();
-            currentProject = {
-                ...currentProject,
-                name: domSnapshot.name,
-                scene: domSnapshot.scene,
-                aspectRatio: domSnapshot.aspectRatio,
-                shots: domSnapshot.shots,
-                rundown: currentRundown
-            };
-        }
-
+        if (currentProject) currentProject = { ...currentProject, ...buildStateSnapshot(), rundown: currentRundown };
         if (rundownTouched) {
-            if (getActiveHistoryView() === 'rundown') {
-                rundownController.applyRundownState(currentRundown, currentProject);
-            } else {
-                rundownController.acceptSavedRundown(currentRundown);
-            }
+            if (getActiveHistoryView() === 'rundown') rundownController.applyRundownState(currentRundown, currentProject);
+            else rundownController.acceptSavedRundown(currentRundown);
         }
-
         updateShotNumbers();
         applyEditorAccess();
         projectHistory.syncRemoteBase(buildHistorySnapshot());
         scheduleSaveState();
-
-        requestAnimationFrame(() => {
-            window.scrollTo(scrollX, scrollY);
-        });
-
+        requestAnimationFrame(() => window.scrollTo(scrollX, scrollY));
         const verb = direction === 'redo' ? '已重做' : '已撤销';
-        const scopePrefix = getActiveHistoryView() === 'editor' && result.view === 'rundown' ? '（拍摄计划）' : '';
-        showClipboardToast(`${verb}${scopePrefix}：${result.label}`);
+        const scope = getActiveHistoryView() === 'editor' && result.view === 'rundown' ? '（拍摄计划）' : '';
+        showClipboardToast(`${verb}${scope}：${result.label}`);
+    }
+
+    function executeHistoryStep(direction, validateDelta = null) {
+        if (!currentProjectId || editorReadOnly || saveConflictActive) return false;
+        const activeView = getActiveHistoryView();
+        if (activeView !== 'editor' && activeView !== 'rundown') return false;
+        flushPendingDeletionTasks();
+        flushPendingHistoryInput({ seal: true });
+        const preview = direction === 'redo' ? projectHistory.peekRedo(activeView) : projectHistory.peekUndo(activeView);
+        if (!preview) return false;
+        const deltaOps = computeProjectDiffOps(materializeSnapshotForRender(preview.previousSnapshot), materializeSnapshotForRender(preview.snapshot));
+        const blockedKey = findBlockingRemoteLockKey(deltaOps);
+        if (blockedKey) {
+            const lock = remoteItemLocks.get(blockedKey);
+            showClipboardToast(`${lock?.displayName || lock?.username || '协作者'} 正在编辑该卡片，暂时无法${direction === 'redo' ? '重做' : '撤销'}`);
+            return false;
+        }
+        if (validateDelta && !validateDelta(deltaOps, preview)) return false;
+        const result = direction === 'redo' ? projectHistory.redo(activeView) : projectHistory.undo(activeView);
+        if (!result) return false;
+        applyHistoryDeltaOps(deltaOps, result, direction);
+        return true;
     }
 
     function performUndo() {
-        if (!currentProjectId || editorReadOnly || saveConflictActive) {
-            return false;
-        }
-        const activeView = getActiveHistoryView();
-        if (activeView !== 'editor' && activeView !== 'rundown') {
-            return false;
-        }
-        flushPendingDeletionTasks();
-        flushPendingHistoryInput({ seal: true });
-        const preview = projectHistory.peekUndo(activeView);
-        if (!preview) {
-            return false;
-        }
-        const deltaOps = computeProjectDiffOps(
-            materializeSnapshotForRender(preview.previousSnapshot),
-            materializeSnapshotForRender(preview.snapshot)
-        );
-        const blockedKey = findBlockingRemoteLockKey(deltaOps);
-        if (blockedKey) {
-            const lock = remoteItemLocks.get(blockedKey);
-            const holder = lock?.displayName || lock?.username || '协作者';
-            showClipboardToast(`${holder} 正在编辑该卡片，暂时无法撤销`);
-            return false;
-        }
-        const result = projectHistory.undo(activeView);
-        if (!result) {
-            return false;
-        }
-        applyHistoryDeltaOps(deltaOps, result, 'undo');
-        return true;
+        return executeHistoryStep('undo', (deltaOps, preview) => {
+            if (!lastSyncedSnapshot) return true;
+            const conflictCardId = findRemoteModifiedCardConflict(deltaOps, materializeSnapshotForRender(preview.previousSnapshot), lastSyncedSnapshot);
+            if (!conflictCardId) return true;
+            showClipboardToast('协作者已修改该卡片，请确认后再撤销');
+            return typeof window.confirm !== 'function' || window.confirm('协作者已更新该卡片，继续撤销可能会覆盖远端修改，确定继续吗？');
+        });
     }
-
-    function performRedo() {
-        if (!currentProjectId || editorReadOnly || saveConflictActive) {
-            return false;
-        }
-        const activeView = getActiveHistoryView();
-        if (activeView !== 'editor' && activeView !== 'rundown') {
-            return false;
-        }
-        flushPendingDeletionTasks();
-        flushPendingHistoryInput({ seal: true });
-        const preview = projectHistory.peekRedo(activeView);
-        if (!preview) {
-            return false;
-        }
-        const deltaOps = computeProjectDiffOps(
-            materializeSnapshotForRender(preview.previousSnapshot),
-            materializeSnapshotForRender(preview.snapshot)
-        );
-        const blockedKey = findBlockingRemoteLockKey(deltaOps);
-        if (blockedKey) {
-            const lock = remoteItemLocks.get(blockedKey);
-            const holder = lock?.displayName || lock?.username || '协作者';
-            showClipboardToast(`${holder} 正在编辑该卡片，暂时无法重做`);
-            return false;
-        }
-        const result = projectHistory.redo(activeView);
-        if (!result) {
-            return false;
-        }
-        applyHistoryDeltaOps(deltaOps, result, 'redo');
-        return true;
-    }
+    const performRedo = () => executeHistoryStep('redo');
 
     function buildStateSnapshot() {
         const perfMeta = { shotItems: 0, outputShots: 0 };
@@ -4070,9 +1878,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             const shotItems = Array.from(storyboardGrid.children)
                 .filter((item) => !item.classList.contains('scene-divider-trigger'));
             perfMeta.shotItems = shotItems.length;
-            const shots = shotItems
-                .map(serializeStoryboardItem)
-                .filter(Boolean);
+            const shots = shotItems.map(serializeStoryboardItem).filter(Boolean);
             perfMeta.outputShots = shots.length;
             return {
                 name: projectInput ? projectInput.value : '',
@@ -4085,319 +1891,148 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 
     function syncSavedImageReferences(payloadShots, savedShots, saveProjectId) {
-        if (currentProjectId !== saveProjectId) {
-            return;
-        }
-
-        const savedById = new Map();
-        (Array.isArray(savedShots) ? savedShots : []).forEach((shot) => {
-            if (!shot || isSceneDividerShot(shot)) return;
-            const cardId = normalizeCardId(shot.cardId);
-            if (cardId && !savedById.has(cardId)) savedById.set(cardId, shot);
-        });
-        const payloadById = new Map();
-        (Array.isArray(payloadShots) ? payloadShots : []).forEach((shot) => {
-            if (!shot || isSceneDividerShot(shot)) return;
-            const cardId = normalizeCardId(shot.cardId);
-            if (cardId && !payloadById.has(cardId)) payloadById.set(cardId, shot);
-        });
-
+        if (currentProjectId !== saveProjectId) return;
+        const savedById = indexItemsByCardId(savedShots, true), payloadById = indexItemsByCardId(payloadShots, true);
         storyboardGrid.querySelectorAll('.shot-card').forEach((card) => {
-            const cardId = normalizeCardId(card.dataset.cardId);
-            if (!cardId) return;
-            const savedShot = savedById.get(cardId);
-            const payloadShot = payloadById.get(cardId);
-            if (!payloadShot || !savedShot) {
-                return;
+            const cardId = normalizeCardId(card.dataset.cardId), savedShot = cardId ? savedById.get(cardId) : null, payloadShot = cardId ? payloadById.get(cardId) : null;
+            if (payloadShot && savedShot && (card.dataset.imageId || '') === (payloadShot.imageId || '')) {
+                setCardImageDisplay(card, {
+                    imageId: typeof savedShot.imageId === 'string' ? savedShot.imageId : '',
+                    imageSrc: typeof savedShot.imageSrc === 'string' ? savedShot.imageSrc : '',
+                    hasImage: Boolean(savedShot.hasImage)
+                });
             }
-
-            const payloadImageId = typeof payloadShot.imageId === 'string' ? payloadShot.imageId : '';
-            if ((card.dataset.imageId || '') !== payloadImageId) {
-                return;
-            }
-
-            const preview = card.querySelector('.shot-image-preview');
-            const placeholder = card.querySelector('.image-placeholder');
-            const imageContainer = card.querySelector('.shot-image-container');
-            const savedImageId = typeof savedShot.imageId === 'string' ? savedShot.imageId : '';
-            const savedImageSrc = typeof savedShot.imageSrc === 'string' ? savedShot.imageSrc : '';
-            if (savedShot.hasImage && savedImageId && savedImageSrc) {
-                card.dataset.imageId = savedImageId;
-                preview.src = savedImageSrc;
-                preview.style.display = 'block';
-                placeholder.style.display = 'none';
-                imageContainer.classList.add('has-image');
-                return;
-            }
-
-            delete card.dataset.imageId;
-            preview.src = '';
-            preview.style.display = 'none';
-            placeholder.style.display = 'flex';
-            imageContainer.classList.remove('has-image');
         });
     }
-
     function collectSaveMergeProtection() {
-        const protectedCardIds = new Set();
+        const protectedCardIds = new Set(), addId = (raw) => { const id = normalizeCardId(raw); if (id) protectedCardIds.add(id); };
         const focusInfo = getCardLockInfo(document.activeElement);
         if (focusInfo) protectedCardIds.add(focusInfo.cardId);
-        if (collabClient && typeof collabClient.getHeldLocks === 'function') {
-            collabClient.getHeldLocks().forEach((key) => {
-                if (typeof key === 'string' && key.startsWith('card:')) {
-                    const cardId = normalizeCardId(key.slice(5));
-                    if (cardId) protectedCardIds.add(cardId);
-                }
-            });
-        }
-        if (activeLockItemKey.startsWith('card:')) {
-            const cardId = normalizeCardId(activeLockItemKey.slice(5));
-            if (cardId) protectedCardIds.add(cardId);
-        }
-        let protectMeta = isMetaFocused();
-        let protectRundown = getActiveHistoryView() === 'rundown';
+        collabClient?.getHeldLocks?.().forEach((k) => { if (typeof k === 'string' && k.startsWith('card:')) addId(k.slice(5)); });
+        if (activeLockItemKey.startsWith('card:')) addId(activeLockItemKey.slice(5));
+        let protectMeta = isMetaFocused(), protectRundown = getActiveHistoryView() === 'rundown';
         if (hasUnsavedChanges && lastSyncedSnapshot) {
-            const localDiff = computeProjectDiffOps(lastSyncedSnapshot, buildStateSnapshot());
-            localDiff.forEach((op) => {
-                if (op.type === 'upsert-item' && op.item?.cardId) {
-                    const cardId = normalizeCardId(op.item.cardId);
-                    if (cardId) protectedCardIds.add(cardId);
-                } else if (op.type === 'delete-items') {
-                    (op.cardIds || []).forEach((id) => {
-                        const cardId = normalizeCardId(id);
-                        if (cardId) protectedCardIds.add(cardId);
-                    });
-                } else if (op.type === 'update-meta') {
-                    protectMeta = true;
-                } else if (op.type === 'update-rundown') {
-                    protectRundown = true;
-                }
+            computeProjectDiffOps(lastSyncedSnapshot, buildStateSnapshot()).forEach((op) => {
+                if (op.type === 'upsert-item') addId(op.item?.cardId);
+                else if (op.type === 'delete-items') (op.cardIds || []).forEach(addId);
+                else if (op.type === 'update-meta') protectMeta = true;
+                else if (op.type === 'update-rundown') protectRundown = true;
             });
         }
         return { protectedCardIds, protectMeta, protectRundown };
     }
-
     async function saveState() {
-        if (isRestoringState || !currentProjectId || editorReadOnly || saveConflictActive) {
-            return;
-        }
-        if (pendingSavePromise) {
-            return pendingSavePromise;
-        }
-        if (!hasUnsavedChanges) {
-            return;
-        }
-        if (!lastSyncedSnapshot) {
-            lastSyncedSnapshot = cloneSnapshot(currentProject || {});
-        }
-
-        const saveProjectId = currentProjectId;
-        const snapshot = buildStateSnapshot();
-        const ops = computeProjectDiffOps(lastSyncedSnapshot, snapshot);
-        if (ops.length === 0) {
-            hasUnsavedChanges = false;
-            setSaveStatusState('saved');
-            return;
-        }
-
-        // 命中他人占锁的 op 单独剥离，避免一张被锁卡片阻塞其他卡片的正常保存。
+        if (isRestoringState || !currentProjectId || editorReadOnly || saveConflictActive) return;
+        if (pendingSavePromise) return pendingSavePromise;
+        if (!hasUnsavedChanges) return;
+        if (!lastSyncedSnapshot) lastSyncedSnapshot = cloneSnapshot(currentProject || {});
+        const saveProjectId = currentProjectId, snapshot = buildStateSnapshot(), ops = computeProjectDiffOps(lastSyncedSnapshot, snapshot);
+        if (ops.length === 0) { hasUnsavedChanges = false; return setSaveStatusState('saved'); }
         const runnableOps = [];
         const blockedOps = [];
-        ops.forEach((op) => {
-            const touchedKeys = extractDeltaLockKeys([op]);
-            let blocked = false;
-            touchedKeys.forEach((key) => {
-                if (remoteItemLocks.has(key)) blocked = true;
-            });
-            (blocked ? blockedOps : runnableOps).push(op);
-        });
+        ops.forEach((op) => (Array.from(extractDeltaLockKeys([op])).some((k) => remoteItemLocks.has(k)) ? blockedOps : runnableOps).push(op));
         if (runnableOps.length === 0) {
             hasUnsavedChanges = true;
             const blockedKeys = Array.from(extractDeltaLockKeys(blockedOps));
-            blockedKeys.forEach((key) => {
-                if (remoteItemLocks.has(key)) lockBlockedItemKeys.add(key);
-            });
-            const blockingLock = blockedKeys.map((key) => remoteItemLocks.get(key)).find(Boolean);
-            const holder = blockingLock?.displayName || blockingLock?.username || '协作者';
-            showClipboardToast(`${holder} 正在编辑该卡片，稍后会自动重试保存`);
+            blockedKeys.forEach((k) => { if (remoteItemLocks.has(k)) lockBlockedItemKeys.add(k); });
+            const lock = blockedKeys.map((k) => remoteItemLocks.get(k)).find(Boolean);
+            showClipboardToast(`${lock?.displayName || lock?.username || '协作者'} 正在编辑该卡片，稍后会自动重试保存`);
             setSaveStatusState('unsaved');
-            renderCollabStatusBanner();
-            return;
+            return renderCollabStatusBanner();
         }
-
-        const perfMeta = {
-            projectId: saveProjectId,
-            payloadShots: Array.isArray(snapshot.shots) ? snapshot.shots.length : 0,
-            opCount: runnableOps.length
-        };
-        // 被他人占锁的改动留在本地差异里，等锁释放后再自动补交。
+        const perfMeta = { projectId: saveProjectId, payloadShots: Array.isArray(snapshot.shots) ? snapshot.shots.length : 0, opCount: runnableOps.length };
         hasUnsavedChanges = blockedOps.length > 0;
         if (saveStatusState !== 'error') setSaveStatusState('saving');
         const client = ensureCollabClient();
-
         pendingSavePromise = perfMeasureAsync('saveState', async () => {
             if (pendingImageCachePromises.size > 0) {
                 await Promise.allSettled(Array.from(pendingImageCachePromises));
-                if (isRestoringState || currentProjectId !== saveProjectId || editorReadOnly || saveConflictActive) {
-                    return;
-                }
+                if (isRestoringState || currentProjectId !== saveProjectId || editorReadOnly || saveConflictActive) return;
             }
             const result = await client.sendOps(saveProjectId, runnableOps);
-            if (currentProjectId !== saveProjectId) {
-                return;
-            }
-            if (result && Number.isInteger(result.version)) {
-                currentProjectVersion = result.version;
-            }
+            if (currentProjectId !== saveProjectId) return;
+            if (result && Number.isInteger(result.version)) currentProjectVersion = result.version;
             const savedProject = result?.project || null;
             if (savedProject) {
                 currentProject = savedProject;
                 syncKnownServerImageIds(savedProject.shots);
-                // 保存回包里可能已经包含队友刚提交、但还没经 SSE 刷入本地 DOM 的改动。
-                // 先把本人正在输入 / 持有锁 / 仍有未保存改动的卡片保护起来，再与服务端对齐，
-                // 既不会把队友的最新修改覆盖回去，也不会打断用户正在继续输入的卡片。
                 const { protectedCardIds, protectMeta, protectRundown } = collectSaveMergeProtection();
                 isRestoringState = true;
                 try {
                     reconcileRemoteStoryboard(savedProject, protectedCardIds);
                     if (!protectMeta) {
-                        if (projectInput && projectInput.value !== (savedProject.name || '')) {
-                            projectInput.value = savedProject.name || '';
-                        }
+                        if (projectInput && projectInput.value !== (savedProject.name || '')) projectInput.value = savedProject.name || '';
                         const aspect = savedProject.aspectRatio || '16/9';
-                        if (aspectRatioSelect && aspectRatioSelect.value !== aspect) {
-                            const hasOption = Array.from(aspectRatioSelect.options).some((option) => option.value === aspect);
-                            if (hasOption) {
-                                aspectRatioSelect.value = aspect;
-                                document.documentElement.style.setProperty('--shot-aspect', aspect);
-                            }
+                        if (aspectRatioSelect && aspectRatioSelect.value !== aspect && Array.from(aspectRatioSelect.options).some((o) => o.value === aspect)) {
+                            aspectRatioSelect.value = aspect;
+                            document.documentElement.style.setProperty('--shot-aspect', aspect);
                         }
                     }
                     if (!protectRundown) {
                         currentRundown = savedProject.rundown || { version: 1, days: [] };
-                        try { rundownController.acceptSavedRundown(currentRundown); } catch { /* ignore */ }
+                        try { rundownController.acceptSavedRundown(currentRundown); } catch {}
                     }
-                } finally {
-                    isRestoringState = false;
-                }
-                // 以服务端归一化结果作为基线：图片 id 与 URL 才能对齐，避免重复上传
+                } finally { isRestoringState = false; }
                 lastSyncedSnapshot = cloneSnapshot(savedProject);
-                scheduleSyncSceneHeaderInputByViewport();
-                updateShotNumbers();
-                applyEditorAccess();
+                scheduleSyncSceneHeaderInputByViewport(); updateShotNumbers(); applyEditorAccess();
             } else {
                 lastSyncedSnapshot = snapshot;
                 scheduleSyncSceneHeaderInputByViewport();
             }
-            // 合并远端改动完成后同步历史基线，避免之后的撤销把队友的卡片一起撤回。
-            if (!hasUnsavedChanges && !isRestoringState) {
-                projectHistory.syncRemoteBase(buildHistorySnapshot());
-            }
+            if (!hasUnsavedChanges && !isRestoringState) projectHistory.syncRemoteBase(buildHistorySnapshot());
             syncSavedImageReferences(snapshot.shots, savedProject?.shots, saveProjectId);
-            clearOfflineOpsDraft(saveProjectId);
-            offlineDraftPending = false;
-            if (!hasUnsavedChanges) {
-                setSaveStatusState('saved');
-            }
-            updateProjectCacheAfterSave(saveProjectId, savedProject, snapshot);
-            renderCollabStatusBanner();
+            clearOfflineOpsDraft(saveProjectId); offlineDraftPending = false;
+            if (!hasUnsavedChanges) setSaveStatusState('saved');
+            updateProjectCacheAfterSave(saveProjectId, savedProject, snapshot); renderCollabStatusBanner();
         }, () => perfMeta).catch((error) => {
             console.error('Save failed:', error);
             handleSaveFailure(error, saveProjectId, ops);
         }).finally(() => {
             pendingSavePromise = null;
-            if (hasUnsavedChanges
-                && !isRestoringState
-                && currentProjectId
-                && !saveConflictActive
-                && !offlineDraftPending
-                && lockBlockedItemKeys.size === 0) {
-                scheduleSaveState();
-            }
+            if (!hasUnsavedChanges || isRestoringState || !currentProjectId || editorReadOnly || isShareMode || saveConflictActive || offlineDraftPending) return;
+            const remainingOps = lastSyncedSnapshot ? computeProjectDiffOps(lastSyncedSnapshot, buildStateSnapshot()) : [];
+            if (!lastSyncedSnapshot || remainingOps.some((op) => !Array.from(extractDeltaLockKeys([op])).some((k) => remoteItemLocks.has(k)))) scheduleSaveState();
         });
-
         return pendingSavePromise;
     }
 
     function restoreLockedCardFromBaseline(itemKey) {
-        if (!lastSyncedSnapshot || !itemKey || !itemKey.startsWith('card:')) return;
+        if (!lastSyncedSnapshot || !itemKey?.startsWith('card:')) return;
         const cardId = normalizeCardId(itemKey.slice(5));
-        if (!cardId) return;
-        // 只还原服务端已存在的卡片；本人刚新建、还没上过服务端的卡片保留本地草稿。
-        const serverShot = (Array.isArray(lastSyncedSnapshot.shots) ? lastSyncedSnapshot.shots : [])
-            .find((shot) => normalizeCardId(shot?.cardId) === cardId);
+        const serverShot = cardId && (Array.isArray(lastSyncedSnapshot.shots) ? lastSyncedSnapshot.shots : []).find((s) => normalizeCardId(s?.cardId) === cardId);
         if (!serverShot) return;
-        const existing = getStoryboardContentNodes().find(
-            (el) => normalizeCardId(el.dataset.cardId) === cardId
-        );
+        const existing = getStoryboardContentNodes().find((n) => normalizeCardId(n.dataset.cardId) === cardId);
         isRestoringState = true;
         try {
-            if (existing) {
-                updateStoryboardItemInPlace(existing, serverShot);
-            } else if (!isSceneDividerShot(serverShot)) {
-                addShot(false, serverShot);
-            }
-        } finally {
-            isRestoringState = false;
-        }
+            if (existing) updateStoryboardItemInPlace(existing, serverShot);
+            else if (!isSceneDividerShot(serverShot)) addShot(false, serverShot);
+        } finally { isRestoringState = false; }
         updateShotNumbers();
     }
 
     function handleSaveFailure(error, saveProjectId, ops) {
-        // 单卡被他人占锁：刷新锁状态，提示本次对该卡的改动未覆盖，其他卡片继续保存
         if (error instanceof ApiError && error.status === 423 && error.code === 'item_locked') {
             const lock = error.details;
             hasUnsavedChanges = true;
             setSaveStatusState('error');
-            if (lock && lock.itemKey) {
+            if (lock?.itemKey) {
                 remoteItemLocks.set(lock.itemKey, lock);
-                // 仅标记“等这张卡解锁后再补交”，不再用它拦截其他卡片的保存
                 lockBlockedItemKeys.add(lock.itemKey);
                 applyRemoteItemLocksToDom();
                 restoreLockedCardFromBaseline(lock.itemKey);
             }
-            const holder = lock?.displayName || lock?.username || '协作者';
-            showClipboardToast(`${holder} 正在编辑该卡片，本次对该卡的改动未覆盖`);
+            showClipboardToast(`${lock?.displayName || lock?.username || '协作者'} 正在编辑该卡片，本次对该卡的改动未覆盖`);
             renderCollabStatusBanner();
-            const lockedKeys = lock && lock.itemKey ? new Set([lock.itemKey]) : new Set();
-            const remainingOps = (Array.isArray(ops) ? ops : []).filter((op) => {
-                const keys = extractDeltaLockKeys([op]);
-                for (const key of keys) {
-                    if (lockedKeys.has(key)) return false;
-                }
-                return true;
-            });
-            if (remainingOps.length > 0) {
-                scheduleSaveState();
-            }
+            const lockedKey = lock?.itemKey || '';
+            if ((Array.isArray(ops) ? ops : []).some((op) => !lockedKey || !extractDeltaLockKeys([op]).has(lockedKey))) scheduleSaveState();
             return;
         }
-        // 版本冲突 / 编辑锁丢失（旧整本锁路径）：进入冲突只读，避免覆盖
         if (error instanceof ApiError && (error.status === 409 || error.status === 423)) {
-            const takeoverHolder = error.status === 423 ? showTakeoverNotice(error) : '';
             hasUnsavedChanges = true;
             saveConflictActive = true;
-            editLeaseToken = '';
-            stopLockHeartbeat();
-            setLockBanner(
-                error.status === 409
-                    ? '服务器上已有更新；已停止自动保存以避免覆盖。'
-                    : (takeoverHolder
-                        ? `编辑权已被 ${takeoverHolder} 接管；已停止自动保存。`
-                        : '编辑锁已失效；已停止自动保存。'),
-                {
-                    reload: true,
-                    saveCopy: true,
-                    showSaveStatus: true,
-                    editor: error.status === 423 && error.details
-                        ? { name: takeoverHolder, username: error.details.username || '', avatarUrl: error.details.avatarUrl || '' }
-                        : null
-                }
-            );
-            applyEditorAccess();
-            return;
+            setLockBanner('服务器上已有更新；已停止自动保存以避免覆盖。', { reload: true, showSaveStatus: true });
+            return applyEditorAccess();
         }
-        // 网络错误等非业务拒绝：转存离线草稿，等 SSE 重连后自动补交
         hasUnsavedChanges = true;
         offlineDraftPending = true;
         saveOfflineOpsDraft(saveProjectId, ops);
@@ -4406,53 +2041,25 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 
     function updateProjectCacheAfterSave(saveProjectId, savedProject, snapshot) {
-        const source = savedProject || {
-            name: snapshot.name,
-            scene: snapshot.scene,
-            aspectRatio: snapshot.aspectRatio,
-            shots: snapshot.shots,
-            updatedAt: new Date().toISOString(),
-            version: currentProjectVersion
-        };
-        projectsCache = projectsCache.map((project) => {
-            if (project.id !== saveProjectId) {
-                return project;
-            }
-            return {
-                ...project,
-                name: source.name,
-                scene: source.scene,
-                aspectRatio: source.aspectRatio,
-                updatedAt: source.updatedAt || project.updatedAt,
-                version: source.version || project.version,
-                shotCount: countStoryboardCards(source.shots),
-                previewImage: (source.shots || []).find((shot) => shot && shot.hasImage && shot.imageSrc)?.imageSrc || ''
-            };
-        });
+        const source = savedProject || { ...snapshot, updatedAt: new Date().toISOString(), version: currentProjectVersion };
+        projectsCache = projectsCache.map((p) => (p.id !== saveProjectId ? p : {
+            ...p, name: source.name, scene: source.scene, aspectRatio: source.aspectRatio,
+            updatedAt: source.updatedAt || p.updatedAt, version: source.version || p.version,
+            shotCount: countStoryboardCards(source.shots),
+            previewImage: (source.shots || []).find((s) => s?.hasImage && s.imageSrc)?.imageSrc || ''
+        }));
     }
 
     function scheduleSaveState() {
-        if (isRestoringState || !currentProjectId || editorReadOnly || saveConflictActive) {
-            return;
-        }
+        if (isRestoringState || !currentProjectId || editorReadOnly || saveConflictActive) return;
         hasUnsavedChanges = true;
-        // 被他人占锁的 item 已在 saveState 里单独过滤，不再阻塞其他卡片的保存
-        // 离线暂存中：不反复重试，等 SSE 重连成功后再补交
-        if (offlineDraftPending) {
-            renderCollabStatusBanner();
-            return;
-        }
+        if (offlineDraftPending) return renderCollabStatusBanner();
         if (saveStatusState !== 'error') setSaveStatusState('unsaved');
-
-        if (saveTimer) {
-            clearTimeout(saveTimer);
-        }
+        if (saveTimer) clearTimeout(saveTimer);
         const scheduledAt = perfNow();
         saveTimer = setTimeout(() => {
             saveTimer = null;
-            perfRecord('saveStateDebounceDelay', perfNow() - scheduledAt, {
-                projectId: currentProjectId
-            });
+            perfRecord('saveStateDebounceDelay', perfNow() - scheduledAt, { projectId: currentProjectId });
             saveState();
         }, 180);
     }
@@ -4460,16 +2067,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     async function flushPendingSave() {
         flushPendingDeletionTasks();
         flushPendingHistoryInput({ seal: true });
-        if (saveTimer) {
-            clearTimeout(saveTimer);
-            saveTimer = null;
-        }
-        if (pendingSavePromise) {
-            await pendingSavePromise;
-        }
-        if (!hasUnsavedChanges) {
-            return !saveConflictActive;
-        }
+        if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
+        if (pendingSavePromise) await pendingSavePromise;
+        if (!hasUnsavedChanges) return !saveConflictActive;
         await saveState();
         return !hasUnsavedChanges && !saveConflictActive;
     }
@@ -4477,10 +2077,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     function discardPendingLocalChanges() {
         cancelPendingDeletionTasks();
         clearPendingHistoryInputTimer();
-        if (saveTimer) {
-            clearTimeout(saveTimer);
-            saveTimer = null;
-        }
+        if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
         hasUnsavedChanges = false;
         saveConflictActive = false;
         lockBlockedItemKeys.clear();
@@ -4488,11 +2085,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 
     async function prepareToLeaveCurrentProject() {
-        if (!currentProjectId || isShareMode) return true;
-        const saved = await flushPendingSave();
-        if (saved) return true;
-        const confirmed = window.confirm('当前修改尚未保存。退出项目后，这些修改将会丢失。\n\n确定仍要退出吗？');
-        if (!confirmed) return false;
+        if (!currentProjectId || isShareMode || await flushPendingSave()) return true;
+        if (!window.confirm('当前修改尚未保存。退出项目后，这些修改将会丢失。\n\n确定仍要退出吗？')) return false;
         discardPendingLocalChanges();
         return true;
     }
@@ -4508,14 +2102,9 @@ document.addEventListener('DOMContentLoaded', async () => {
             perfMeta.insertedLeadingDivider = insertedLeadingDivider;
             reconcileShotUnits();
             cards.forEach((card) => {
-                const shotUnitId = getShotCardUnitId(card);
-                let shotNumber = unitNumbers.get(shotUnitId);
-                if (!shotNumber) {
-                    shotNumber = nextShotNumber;
-                    unitNumbers.set(shotUnitId, shotNumber);
-                    nextShotNumber += 1;
-                }
-                card.querySelector('.shot-index').textContent = shotNumber;
+                const unitId = getShotCardUnitId(card);
+                if (!unitNumbers.has(unitId)) unitNumbers.set(unitId, nextShotNumber++);
+                card.querySelector('.shot-index').textContent = unitNumbers.get(unitId);
             });
             updateTotalDuration();
             refreshSceneDividerShotCounts();
@@ -4525,55 +2114,28 @@ document.addEventListener('DOMContentLoaded', async () => {
             syncSceneHeaderInputByViewport();
             scheduleSyncShotGroupFrames();
             refreshMultiSelectPanel();
-            if (insertedLeadingDivider && !isRestoringState) {
-                scheduleSaveState();
-            }
+            if (insertedLeadingDivider && !isRestoringState) scheduleSaveState();
         }, () => perfMeta);
     }
 
     function autoResizeTextarea(textarea) {
+        if (!textarea) return;
         textarea.style.height = 'auto';
         textarea.style.height = `${textarea.scrollHeight}px`;
         scheduleSyncShotGroupFrames();
     }
 
-    function isCopyShortcut(event) {
-        if (!(event.metaKey || event.ctrlKey)) {
-            return false;
-        }
-        if (event.shiftKey || event.altKey) {
-            return false;
-        }
-        return event.key && event.key.toLowerCase() === 'c';
-    }
-
-    function isEditableElement(element) {
-        if (!(element instanceof Element)) {
-            return false;
-        }
-        if (element.isContentEditable) {
-            return true;
-        }
-        return Boolean(element.closest('input, textarea, [contenteditable="true"]'));
-    }
-
+    const isCopyShortcut = (e) => Boolean((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key?.toLowerCase() === 'c');
+    const isEditableElement = (elNode) => elNode instanceof Element && (elNode.isContentEditable || Boolean(elNode.closest('input, textarea, [contenteditable="true"]')));
     function hasActiveEditableSelection() {
-        const activeElement = document.activeElement;
-        if (!isEditableElement(activeElement)) {
-            return false;
+        const active = document.activeElement;
+        if (!isEditableElement(active)) return false;
+        if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) {
+            return typeof active.selectionStart === 'number' && typeof active.selectionEnd === 'number' && active.selectionStart !== active.selectionEnd;
         }
-
-        if (activeElement instanceof HTMLInputElement || activeElement instanceof HTMLTextAreaElement) {
-            if (typeof activeElement.selectionStart !== 'number' || typeof activeElement.selectionEnd !== 'number') {
-                return false;
-            }
-            return activeElement.selectionStart !== activeElement.selectionEnd;
-        }
-
-        const selection = window.getSelection ? window.getSelection() : null;
+        const selection = window.getSelection?.();
         return Boolean(selection && !selection.isCollapsed && selection.toString());
     }
-
     function getActiveHoveredImageUploadContext() {
         if (!hoveredImageUploadContext
             || !hoveredImageUploadContext.card?.isConnected
@@ -4584,65 +2146,29 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
         return hoveredImageUploadContext;
     }
-
-    function clipboardHasImage(clipboardData) {
-        return Array.from(clipboardData?.items || [])
-            .some((item) => typeof item.type === 'string' && item.type.startsWith('image/'));
-    }
-
-    function getHoveredImageSrc() {
-        const imageContext = getActiveHoveredImageUploadContext();
-        if (!imageContext?.preview) {
-            return '';
-        }
-        if (imageContext.preview.style.display === 'none') {
-            return '';
-        }
-        return imageContext.preview.src || '';
-    }
-
+    const clipboardHasImage = (data) => Array.from(data?.items || []).some((item) => typeof item.type === 'string' && item.type.startsWith('image/'));
+    const getHoveredImageSrc = () => {
+        const ctx = getActiveHoveredImageUploadContext();
+        return ctx?.preview && ctx.preview.style.display !== 'none' ? (ctx.preview.src || '') : '';
+    };
     function showClipboardToast(message = '') {
         clipboardToast.textContent = message;
         clipboardToast.classList.add('show');
-        if (clipboardToastHideTimer) {
-            clearTimeout(clipboardToastHideTimer);
-        }
-        clipboardToastHideTimer = window.setTimeout(() => {
-            clipboardToast.classList.remove('show');
-            clipboardToastHideTimer = null;
-        }, 1500);
+        if (clipboardToastHideTimer) clearTimeout(clipboardToastHideTimer);
+        clipboardToastHideTimer = window.setTimeout(() => { clipboardToast.classList.remove('show'); clipboardToastHideTimer = null; }, 1500);
     }
-
-    function createClientImageId() {
-        if (window.crypto && typeof window.crypto.randomUUID === 'function') {
-            return window.crypto.randomUUID();
-        }
-        return `image-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-    }
+    const createClientImageId = () => (window.crypto?.randomUUID ? window.crypto.randomUUID() : `image-${Date.now()}-${Math.random().toString(36).slice(2)}`);
 
     async function applyImageToCard(file, imageContext) {
-        if (!file || !file.type || !file.type.startsWith('image/')) {
-            return;
-        }
-
+        if (!file?.type?.startsWith('image/')) return;
         try {
-            const hadPreviousImage = Boolean(
-                imageContext.card.dataset.imageId
-                && imageContext.preview.style.display !== 'none'
-                && imageContext.preview.src
-            );
-            if (hadPreviousImage) {
-                queueCardImagesForRecovery(imageContext.card);
-            }
-            const compressedImageSrc = await compressUploadImageToDataUrl(file);
-            const nextImageId = createClientImageId();
-            imageRecoveryCache.set(nextImageId, compressedImageSrc);
-            imageContext.card.dataset.imageId = nextImageId;
-            imageContext.preview.src = compressedImageSrc;
-            imageContext.preview.style.display = 'block';
-            imageContext.placeholder.style.display = 'none';
-            imageContext.container.classList.add('has-image');
-            commitEditorChange(hadPreviousImage ? '更换参考图' : '添加参考图');
+            const hadPrev = Boolean(imageContext.card.dataset.imageId && imageContext.preview.style.display !== 'none' && imageContext.preview.src);
+            if (hadPrev) queueCardImagesForRecovery(imageContext.card);
+            const compressed = await compressUploadImageToDataUrl(file);
+            const imageId = createClientImageId();
+            imageRecoveryCache.set(imageId, compressed);
+            setCardImageDisplay(imageContext.card, { imageId, imageSrc: compressed, hasImage: true });
+            commitEditorChange(hadPrev ? '更换参考图' : '添加参考图');
         } catch (error) {
             console.error('Apply image failed:', error);
             alert('图片处理失败，请重试。');
@@ -4651,1039 +2177,403 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     function clearImageFromCard(imageContext) {
         queueCardImagesForRecovery(imageContext.card);
-        imageContext.preview.src = '';
-        imageContext.preview.style.display = 'none';
-        imageContext.placeholder.style.display = 'flex';
-        imageContext.container.classList.remove('has-image');
+        setCardImageDisplay(imageContext.card, { hasImage: false });
         imageContext.fileInput.value = '';
-        delete imageContext.card.dataset.imageId;
         commitEditorChange('删除参考图');
     }
 
-    function toChineseMoveLabel(rawValue = '') {
-        const map = {
-            'Static固定': '三角架',
-            'Dolly轨道': '轨道',
-            'Gimbal稳定器': '稳定器',
-            'HH手持': '手持'
-        };
-        if (map[rawValue]) {
-            return map[rawValue];
-        }
-
-        const chineseOnly = rawValue.replace(/[A-Za-z\s]/g, '').trim();
-        return chineseOnly || rawValue;
-    }
-
-    function formatDateYYYYMMDD(date = new Date()) {
-        const year = date.getFullYear();
-        const month = String(date.getMonth() + 1).padStart(2, '0');
-        const day = String(date.getDate()).padStart(2, '0');
-        return `${year}${month}${day}`;
-    }
-
-    function sanitizeFileNameSegment(value = '') {
-        return value
-            .replace(/[<>:"/\\|?*\u0000-\u001F]/g, '')
-            .replace(/\s+/g, ' ')
-            .trim();
-    }
-
-    function buildExportPdfDefaultName() {
-        const projectName = sanitizeFileNameSegment(projectInput ? projectInput.value : '');
-        const safeProjectName = projectName || '未命名项目';
-        return `${safeProjectName}_${formatDateYYYYMMDD()}`;
-    }
-
+    const toChineseMoveLabel = (raw = '') => ({ 'Static固定': '三角架', 'Dolly轨道': '轨道', 'Gimbal稳定器': '稳定器', 'HH手持': '手持' }[raw] || raw.replace(/[A-Za-z\s]/g, '').trim() || raw);
+    const formatDateYYYYMMDD = (d = new Date()) => `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
+    const sanitizeFileNameSegment = (v = '') => v.replace(/[<>:"/\\|?*\u0000-\u001F]/g, '').replace(/\s+/g, ' ').trim();
+    const buildExportPdfDefaultName = () => `${sanitizeFileNameSegment(projectInput?.value || '') || '未命名项目'}_${formatDateYYYYMMDD()}`;
     function applyExportPdfDocumentTitle() {
-        if (previousDocumentTitleBeforePrint === null) {
-            previousDocumentTitleBeforePrint = document.title;
-        }
+        if (previousDocumentTitleBeforePrint === null) previousDocumentTitleBeforePrint = document.title;
         document.title = buildExportPdfDefaultName();
     }
-
     function restoreDocumentTitleAfterPrint() {
-        if (previousDocumentTitleBeforePrint === null) {
-            return;
-        }
+        if (previousDocumentTitleBeforePrint === null) return;
         document.title = previousDocumentTitleBeforePrint;
         previousDocumentTitleBeforePrint = null;
     }
 
     function createPrintTextBlockFromField(sourceField) {
-        const className = ((sourceField?.className || 'auto-resize-textarea')
-            .replace(/\brich-text-input\b/g, '')
-            .replace(/\s+/g, ' ')
-            .trim()) || 'auto-resize-textarea';
-        const printText = document.createElement('div');
-        printText.className = `${className} print-text-block`;
-        if (getEditablePlainText(sourceField).trim()) {
-            printText.innerHTML = sourceField?.innerHTML || '';
-        }
+        const cls = ((sourceField?.className || 'auto-resize-textarea').replace(/\brich-text-input\b/g, '').replace(/\s+/g, ' ').trim()) || 'auto-resize-textarea';
+        const printText = el('div', `${cls} print-text-block`);
+        if (getEditablePlainText(sourceField).trim()) printText.innerHTML = sourceField?.innerHTML || '';
         return printText;
     }
 
     function createPrintShotSelectRow(card) {
-        const row = document.createElement('div');
-        row.className = 'shot-select-row shot-select-row-print';
-        const values = [
-            ['景别', card.querySelector('.shot-size-select')?.value || ''],
-            ['运镜', card.querySelector('.camera-movement-select')?.value || '']
-        ];
-
-        values.forEach(([labelText, value], index) => {
-            const field = document.createElement('div');
-            field.className = 'shot-select-print-field';
-            const label = document.createElement('span');
-            label.className = 'shot-select-print-label';
-            label.textContent = `${labelText}：`;
-            const selectedValue = document.createElement('span');
-            selectedValue.className = 'shot-select-print-value';
-            selectedValue.textContent = value || '—';
-            field.appendChild(label);
-            field.appendChild(selectedValue);
+        const row = el('div', 'shot-select-row shot-select-row-print');
+        [['景别', '.shot-size-select'], ['运镜', '.camera-movement-select']].forEach(([labelText, sel], idx) => {
+            const field = el('div', 'shot-select-print-field');
+            field.append(el('span', 'shot-select-print-label', `${labelText}：`), el('span', 'shot-select-print-value', card.querySelector(sel)?.value || '—'));
             row.appendChild(field);
-
-            if (index === 0) {
-                const separator = document.createElement('span');
-                separator.className = 'shot-select-divider';
-                separator.setAttribute('aria-hidden', 'true');
-                row.appendChild(separator);
-            }
+            if (idx === 0) row.appendChild(el('span', 'shot-select-divider', '', { 'aria-hidden': 'true' }));
         });
-
         return row;
     }
 
-    function pauseCollabForPrint() {
-        if (!collabClient || collabPausedForPrint) return;
-        collabPausedForPrint = true;
-        try { collabClient.pauseStream(); } catch { /* ignore */ }
-    }
+    function pauseCollabForPrint() { if (collabClient && !collabPausedForPrint) { collabPausedForPrint = true; try { collabClient.pauseStream(); } catch {} } }
+    function resumeCollabAfterPrint() { if (collabClient && collabPausedForPrint) { collabPausedForPrint = false; try { collabClient.resumeStream(); } catch {} } }
 
-    function resumeCollabAfterPrint() {
-        if (!collabClient || !collabPausedForPrint) return;
-        collabPausedForPrint = false;
-        try { collabClient.resumeStream(); } catch { /* ignore */ }
-    }
+    const placeGridNode = (node, col, row) => { node.style.gridColumn = String(col); node.style.gridRow = String(row); return node; };
 
     function appendPrintShotGroupConnectors(grid, entries, columnCount = 5) {
-        for (let index = 1; index < entries.length; index += 1) {
-            const previous = entries[index - 1];
-            const current = entries[index];
-            const shotUnitId = isShotCardGrouped(current.card) ? getShotCardUnitId(current.card) : '';
-            const isConnected = shotUnitId
-                && shotUnitId === getShotCardUnitId(previous.card)
-                && current.slotIndex === previous.slotIndex + 1
-                && Math.floor(current.slotIndex / columnCount) === Math.floor(previous.slotIndex / columnCount);
-            if (!isConnected) {
-                continue;
-            }
-            const connector = document.createElement('div');
-            connector.className = 'print-shot-group-connector';
-            connector.dataset.shotUnitId = shotUnitId;
-            connector.setAttribute('aria-hidden', 'true');
-            // 预留了最左边一列，所以卡片从第 2 列开始，连接列依次后移一格
-            connector.style.gridColumn = String((previous.slotIndex % columnCount) * 2 + 3);
-            connector.style.gridRow = String(Math.floor(previous.slotIndex / columnCount) + 1);
-            grid.appendChild(connector);
+        for (let i = 1; i < entries.length; i += 1) {
+            const prev = entries[i - 1], curr = entries[i], shotUnitId = isShotCardGrouped(curr.card) ? getShotCardUnitId(curr.card) : '';
+            if (!shotUnitId || shotUnitId !== getShotCardUnitId(prev.card) || curr.slotIndex !== prev.slotIndex + 1 || Math.floor(curr.slotIndex / columnCount) !== Math.floor(prev.slotIndex / columnCount)) continue;
+            grid.appendChild(placeGridNode(el('div', 'print-shot-group-connector', '', { 'data-shot-unit-id': shotUnitId, 'aria-hidden': 'true' }), (prev.slotIndex % columnCount) * 2 + 3, Math.floor(prev.slotIndex / columnCount) + 1));
         }
     }
-
-    // PDF 里卡片组换行时，行尾卡片右边、下一行首卡左边各补一条斜线带。
-    // 两条都落在网格预留的空列里（右边用它后面那格连接列，左边用最左侧预留列），不压卡片内容。
-    // continuation 用来处理「这一组被分页切断」的情况：本页最后一张连着下一页、本页第一张接着上一页。
+    const appendPrintWrapBand = (grid, shotUnitId, gridColumn, gridRow) => grid.appendChild(placeGridNode(el('div', 'print-shot-group-connector print-shot-group-wrap-band', '', { 'data-shot-unit-id': shotUnitId, 'aria-hidden': 'true' }), gridColumn, gridRow));
     function appendPrintShotGroupWrapBands(grid, entries, columnCount = 5, continuation = null) {
-        for (let index = 1; index < entries.length; index += 1) {
-            const previous = entries[index - 1];
-            const current = entries[index];
-            const shotUnitId = isShotCardGrouped(current.card) ? getShotCardUnitId(current.card) : '';
-            const isConnected = shotUnitId
-                && shotUnitId === getShotCardUnitId(previous.card)
-                && current.slotIndex === previous.slotIndex + 1;
-            if (!isConnected) {
-                continue;
-            }
-            const previousRow = Math.floor(previous.slotIndex / columnCount);
-            const currentRow = Math.floor(current.slotIndex / columnCount);
-            if (currentRow !== previousRow + 1) {
-                continue;
-            }
-            appendPrintWrapBand(grid, shotUnitId, (previous.slotIndex % columnCount) * 2 + 3, previousRow + 1);
-            appendPrintWrapBand(grid, shotUnitId, 1, currentRow + 1);
+        for (let i = 1; i < entries.length; i += 1) {
+            const prev = entries[i - 1], curr = entries[i], shotUnitId = isShotCardGrouped(curr.card) ? getShotCardUnitId(curr.card) : '';
+            if (!shotUnitId || shotUnitId !== getShotCardUnitId(prev.card) || curr.slotIndex !== prev.slotIndex + 1) continue;
+            const prevRow = Math.floor(prev.slotIndex / columnCount), currRow = Math.floor(curr.slotIndex / columnCount);
+            if (currRow !== prevRow + 1) continue;
+            appendPrintWrapBand(grid, shotUnitId, (prev.slotIndex % columnCount) * 2 + 3, prevRow + 1);
+            appendPrintWrapBand(grid, shotUnitId, 1, currRow + 1);
         }
-
-        if (!continuation || entries.length === 0) {
-            return;
-        }
-        const lastEntry = entries[entries.length - 1];
-        if (continuation.continuesOnNext && isShotCardGrouped(lastEntry.card)) {
-            const lastRow = Math.floor(lastEntry.slotIndex / columnCount);
-            appendPrintWrapBand(
-                grid,
-                getShotCardUnitId(lastEntry.card),
-                (lastEntry.slotIndex % columnCount) * 2 + 3,
-                lastRow + 1
-            );
-        }
-        const firstEntry = entries[0];
-        if (continuation.continuesFromPrevious && isShotCardGrouped(firstEntry.card)) {
-            const firstRow = Math.floor(firstEntry.slotIndex / columnCount);
-            appendPrintWrapBand(grid, getShotCardUnitId(firstEntry.card), 1, firstRow + 1);
-        }
+        if (!continuation || entries.length === 0) return;
+        const last = entries[entries.length - 1], first = entries[0];
+        if (continuation.continuesOnNext && isShotCardGrouped(last.card)) appendPrintWrapBand(grid, getShotCardUnitId(last.card), (last.slotIndex % columnCount) * 2 + 3, Math.floor(last.slotIndex / columnCount) + 1);
+        if (continuation.continuesFromPrevious && isShotCardGrouped(first.card)) appendPrintWrapBand(grid, getShotCardUnitId(first.card), 1, Math.floor(first.slotIndex / columnCount) + 1);
     }
-
-    function appendPrintWrapBand(grid, shotUnitId, gridColumn, gridRow) {
-        const band = document.createElement('div');
-        band.className = 'print-shot-group-connector print-shot-group-wrap-band';
-        band.dataset.shotUnitId = shotUnitId;
-        band.setAttribute('aria-hidden', 'true');
-        band.style.gridColumn = String(gridColumn);
-        band.style.gridRow = String(gridRow);
-        grid.appendChild(band);
-    }
-
-    // 组的外框：每一行一段，跨度从首卡列到末卡列（含中间的连接列），最后画，压在卡片之上
     function appendPrintShotGroupFrames(grid, entries, printCards, columnCount = 5) {
         const segments = [];
-        let current = null;
+        let cur = null;
         entries.forEach(({ card, slotIndex }, entryIndex) => {
-            const shotUnitId = isShotCardGrouped(card) ? getShotCardUnitId(card) : '';
-            const row = Math.floor(slotIndex / columnCount);
-            const continuesSegment = shotUnitId
-                && current
-                && current.shotUnitId === shotUnitId
-                && current.row === row
-                && slotIndex === current.lastSlotIndex + 1;
-            if (continuesSegment) {
-                current.lastSlotIndex = slotIndex;
-                current.lastEntryIndex = entryIndex;
-                return;
+            const shotUnitId = isShotCardGrouped(card) ? getShotCardUnitId(card) : '', row = Math.floor(slotIndex / columnCount);
+            if (shotUnitId && cur && cur.shotUnitId === shotUnitId && cur.row === row && slotIndex === cur.lastSlotIndex + 1) {
+                cur.lastSlotIndex = slotIndex; cur.lastEntryIndex = entryIndex; return;
             }
-            current = shotUnitId
-                ? {
-                    shotUnitId,
-                    row,
-                    firstSlotIndex: slotIndex,
-                    lastSlotIndex: slotIndex,
-                    firstEntryIndex: entryIndex,
-                    lastEntryIndex: entryIndex
-                }
-                : null;
-            if (current) {
-                segments.push(current);
-            }
+            cur = shotUnitId ? { shotUnitId, row, firstSlotIndex: slotIndex, lastSlotIndex: slotIndex, firstEntryIndex: entryIndex, lastEntryIndex: entryIndex } : null;
+            if (cur) segments.push(cur);
         });
-
-        segments.forEach((segment) => {
-            // 段首段尾的卡片圆角比外框外沿小一个描边宽度，正好贴住边框内沿
-            const startCard = printCards[segment.firstEntryIndex];
-            const endCard = printCards[segment.lastEntryIndex];
-            if (startCard) {
-                startCard.classList.add('is-print-run-start');
-            }
-            if (endCard) {
-                endCard.classList.add('is-print-run-end');
-            }
-
-            const startColumn = (segment.firstSlotIndex % columnCount) * 2 + 2;
-            const endColumn = (segment.lastSlotIndex % columnCount) * 2 + 2;
-            const frame = document.createElement('div');
-            frame.className = 'print-shot-group-frame';
-            frame.dataset.shotUnitId = segment.shotUnitId;
-            frame.setAttribute('aria-hidden', 'true');
-            frame.style.gridColumn = `${startColumn} / ${endColumn + 1}`;
-            frame.style.gridRow = String(segment.row + 1);
-            grid.appendChild(frame);
+        segments.forEach((seg) => {
+            printCards[seg.firstEntryIndex]?.classList.add('is-print-run-start');
+            printCards[seg.lastEntryIndex]?.classList.add('is-print-run-end');
+            grid.appendChild(placeGridNode(el('div', 'print-shot-group-frame', '', { 'data-shot-unit-id': seg.shotUnitId, 'aria-hidden': 'true' }), `${(seg.firstSlotIndex % columnCount) * 2 + 2} / ${(seg.lastSlotIndex % columnCount) * 2 + 3}`, seg.row + 1));
         });
     }
-
     function paginatePrintCards(cards, columnCount = 5, rowCount = 2) {
-        const pageCapacity = columnCount * rowCount;
-        const pages = [];
-        let pageEntries = [];
-        let nextSlot = 0;
-        const flushPage = () => {
-            if (pageEntries.length > 0) {
-                pages.push(pageEntries);
-                pageEntries = [];
-            }
-            nextSlot = 0;
-        };
-
-        // 卡片按顺序一张张往下排，排满一页就翻页。
-        // 卡片组不再被整体挪行或挪页，可以跨行、也可以跨页。
-        cards.forEach((card) => {
-            if (nextSlot >= pageCapacity) {
-                flushPage();
-            }
-            pageEntries.push({ card, slotIndex: nextSlot });
-            nextSlot += 1;
-        });
+        const pageCapacity = columnCount * rowCount, pages = [];
+        let pageEntries = [], nextSlot = 0;
+        const flushPage = () => { if (pageEntries.length > 0) { pages.push(pageEntries); pageEntries = []; } nextSlot = 0; };
+        cards.forEach((card) => { if (nextSlot >= pageCapacity) flushPage(); pageEntries.push({ card, slotIndex: nextSlot++ }); });
         flushPage();
         return pages;
     }
 
     function createPrintCard(card, printIndex, options = {}) {
-        // 组内共用信息（SHOT#、时长、VFX）只印在组的第一张卡上，其余卡片留空标题条
         const { isUnitFirst = true, imageUrlMap = null } = options;
-        const cardClone = document.createElement('article');
-        cardClone.className = 'shot-card';
-        const shotUnitId = getShotCardUnitId(card);
-        if (isShotCardGrouped(card)) {
-            cardClone.classList.add('shot-grouped');
-        }
-        cardClone.dataset.shotUnitId = shotUnitId;
-
+        const cardClone = el('article', isShotCardGrouped(card) ? 'shot-card shot-grouped' : 'shot-card', '', { 'data-shot-unit-id': getShotCardUnitId(card) });
         const sourceHeader = card.querySelector('.shot-header');
-        const header = document.createElement('header');
-        header.className = 'shot-header';
-        if (sourceHeader && sourceHeader.style.backgroundColor) {
-            header.style.backgroundColor = sourceHeader.style.backgroundColor;
-        }
-        header.classList.toggle(
-            'light-scene-header',
-            Boolean(sourceHeader?.classList.contains('light-scene-header'))
-        );
-
-        const headerLeft = document.createElement('div');
-        headerLeft.className = 'header-left-actions';
+        const header = el('header', sourceHeader?.classList.contains('light-scene-header') ? 'shot-header light-scene-header' : 'shot-header');
+        if (sourceHeader?.style.backgroundColor) header.style.backgroundColor = sourceHeader.style.backgroundColor;
+        const headerLeft = el('div', 'header-left-actions');
         if (isUnitFirst) {
-            const shotNumber = document.createElement('div');
-            shotNumber.className = 'shot-number';
-            const sourceShotNumber = card.querySelector('.shot-index')?.textContent?.trim() || String(printIndex);
-            shotNumber.innerHTML = `SHOT #<span class="shot-index">${sourceShotNumber}</span>`;
+            const shotNumber = el('div', 'shot-number');
+            shotNumber.innerHTML = `SHOT #<span class="shot-index">${card.querySelector('.shot-index')?.textContent?.trim() || String(printIndex)}</span>`;
             headerLeft.appendChild(shotNumber);
         }
-
-        const sourceTimeInput = card.querySelector('.shot-time-input');
-        const timeRange = (sourceTimeInput?.value || '').trim();
-        let headerCenter = null;
+        header.appendChild(headerLeft);
+        const timeRange = (card.querySelector('.shot-time-input')?.value || '').trim();
         if (isUnitFirst && /\d/.test(timeRange)) {
-            headerCenter = document.createElement('div');
-            headerCenter.className = 'header-center-actions';
-            const printTimeValue = document.createElement('span');
-            printTimeValue.className = 'shot-time-print-value';
-            printTimeValue.textContent = `${timeRange}s`;
-            printTimeValue.setAttribute('aria-label', `镜头时长 ${timeRange} 秒`);
-            headerCenter.appendChild(printTimeValue);
+            const hc = el('div', 'header-center-actions');
+            hc.appendChild(el('span', 'shot-time-print-value', `${timeRange}s`, { 'aria-label': `镜头时长 ${timeRange} 秒` }));
+            header.appendChild(hc);
         }
-
-        const headerRight = document.createElement('div');
-        headerRight.className = 'header-right-actions';
+        const headerRight = el('div', 'header-right-actions');
         if (isUnitFirst) {
-            const sourceVfx = card.querySelector('.vfx-checkbox input[type="checkbox"]');
-            const shotVfx = document.createElement('div');
-            shotVfx.className = 'shot-vfx';
-            const vfxLabel = document.createElement('label');
-            vfxLabel.className = 'vfx-checkbox';
-            const vfxInput = document.createElement('input');
-            vfxInput.type = 'checkbox';
-            vfxInput.checked = Boolean(sourceVfx?.checked);
-            const vfxCircle = document.createElement('span');
-            vfxCircle.className = 'vfx-circle';
-            vfxLabel.appendChild(vfxInput);
-            vfxLabel.appendChild(vfxCircle);
-            vfxLabel.appendChild(document.createTextNode('VFX'));
+            const vfxInput = el('input', '', '', { type: 'checkbox' });
+            vfxInput.checked = Boolean(card.querySelector('.vfx-checkbox input[type="checkbox"]')?.checked);
+            const vfxLabel = el('label', 'vfx-checkbox'), shotVfx = el('div', 'shot-vfx');
+            vfxLabel.append(vfxInput, el('span', 'vfx-circle'), document.createTextNode('VFX'));
             shotVfx.appendChild(vfxLabel);
             headerRight.appendChild(shotVfx);
         }
-
-        header.appendChild(headerLeft);
-        if (headerCenter) {
-            header.appendChild(headerCenter);
-        }
         header.appendChild(headerRight);
-        cardClone.appendChild(header);
-
-        const imageContainer = document.createElement('div');
-        imageContainer.className = 'shot-image-container';
-        const sourcePreview = card.querySelector('.shot-image-preview');
-        const hasImage = Boolean(sourcePreview && sourcePreview.style.display !== 'none' && sourcePreview.src);
-        if (hasImage) {
+        const imageContainer = el('div', 'shot-image-container'), sourcePreview = card.querySelector('.shot-image-preview');
+        if (sourcePreview && sourcePreview.style.display !== 'none' && sourcePreview.src) {
             imageContainer.classList.add('has-image');
-            const preview = document.createElement('img');
-            preview.className = 'shot-image-preview';
-            preview.alt = sourcePreview.alt || 'Shot Preview';
-            // 优先复用导出前统一编码好的 blob:/data: URL，避免打印时重新解码原图
-            const sourceSrc = sourcePreview.currentSrc || sourcePreview.src || '';
-            const mappedSrc = imageUrlMap && typeof imageUrlMap.get === 'function'
-                ? imageUrlMap.get(sourceSrc)
-                : '';
-            preview.src = mappedSrc || sourcePreview.src;
-            preview.decoding = 'sync';
-            preview.loading = 'eager';
-            preview.style.display = 'block';
+            const preview = el('img', 'shot-image-preview', '', { alt: sourcePreview.alt || 'Shot Preview' });
+            preview.src = (imageUrlMap?.get?.(sourcePreview.currentSrc || sourcePreview.src || '')) || sourcePreview.src;
+            preview.decoding = 'sync'; preview.loading = 'eager'; preview.style.display = 'block';
             imageContainer.appendChild(preview);
         }
-        cardClone.appendChild(imageContainer);
-
-        const moveRow = document.createElement('div');
-        moveRow.className = 'shot-camera-move';
-        const sourceLabels = card.querySelectorAll('.shot-camera-move .radio-label');
-        const printRadioGroupName = `print-camera-move-${printIndex}`;
-        sourceLabels.forEach((sourceLabel) => {
-            const sourceRadio = sourceLabel.querySelector('input[type="radio"]');
-            const label = document.createElement('label');
-            label.className = 'radio-label';
-
-            const radio = document.createElement('input');
-            radio.type = 'radio';
-            radio.name = printRadioGroupName;
-            radio.value = sourceRadio?.value || '';
-            radio.checked = Boolean(sourceRadio?.checked);
-
-            const custom = document.createElement('span');
-            custom.className = 'radio-custom';
-
-            const textEl = document.createElement('span');
-            textEl.className = 'radio-label-text';
-            textEl.textContent = toChineseMoveLabel(radio.value);
-
-            label.appendChild(radio);
-            label.appendChild(custom);
-            label.appendChild(textEl);
+        const moveRow = el('div', 'shot-camera-move'), groupName = `print-camera-move-${printIndex}`;
+        card.querySelectorAll('.shot-camera-move .radio-label').forEach((srcLabel) => {
+            const srcRadio = srcLabel.querySelector('input[type="radio"]'), radio = el('input', '', '', { type: 'radio', name: groupName, value: srcRadio?.value || '' });
+            radio.checked = Boolean(srcRadio?.checked);
+            const label = el('label', 'radio-label');
+            label.append(radio, el('span', 'radio-custom'), el('span', 'radio-label-text', toChineseMoveLabel(radio.value)));
             moveRow.appendChild(label);
         });
-        cardClone.appendChild(moveRow);
-
-        const details = document.createElement('div');
-        details.className = 'shot-details';
-        details.appendChild(createPrintShotSelectRow(card));
-        const firstDivider = document.createElement('div');
-        firstDivider.className = 'divider';
-        details.appendChild(firstDivider);
-        details.appendChild(createPrintTextBlockFromField(card.querySelector('.text-action')));
-        const secondDivider = document.createElement('div');
-        secondDivider.className = 'divider';
-        details.appendChild(secondDivider);
-        details.appendChild(createPrintTextBlockFromField(card.querySelector('.text-dialogue')));
-        cardClone.appendChild(details);
-
+        const details = el('div', 'shot-details');
+        details.append(createPrintShotSelectRow(card), el('div', 'divider'), createPrintTextBlockFromField(card.querySelector('.text-action')), el('div', 'divider'), createPrintTextBlockFromField(card.querySelector('.text-dialogue')));
+        cardClone.append(header, imageContainer, moveRow, details);
         return cardClone;
     }
 
-    // 打印页头：只构造展示需要的轻量结构，不克隆原 header 里的按钮、SVG 和重复 id
     function createPrintHeader(sceneLabel = '') {
-        const header = document.createElement('header');
-        header.className = 'project-header print-project-header';
-
-        const duration = document.createElement('div');
-        duration.className = 'project-total-duration';
-        duration.textContent = projectTotalDuration ? projectTotalDuration.textContent : '';
-        header.appendChild(duration);
-
-        const projectGroup = document.createElement('div');
-        projectGroup.className = 'header-group flex-1';
-        const projectLabel = document.createElement('span');
-        projectLabel.className = 'header-label';
-        projectLabel.textContent = 'PROJECT 项目';
-        const projectValue = document.createElement('div');
-        projectValue.className = 'header-input print-header-value';
-        projectValue.textContent = projectInput ? projectInput.value : '';
-        projectGroup.appendChild(projectLabel);
-        projectGroup.appendChild(projectValue);
-        header.appendChild(projectGroup);
-
-        const sceneGroup = document.createElement('div');
-        sceneGroup.className = 'header-group flex-1';
-        const sceneHeading = document.createElement('span');
-        sceneHeading.className = 'header-label';
-        sceneHeading.textContent = 'SCENE 场景';
-        const sceneValue = document.createElement('div');
-        sceneValue.className = 'header-input print-header-value';
-        sceneValue.textContent = sceneLabel || (sceneInput ? sceneInput.value : '');
-        sceneGroup.appendChild(sceneHeading);
-        sceneGroup.appendChild(sceneValue);
-        header.appendChild(sceneGroup);
-
+        const header = el('header', 'project-header print-project-header');
+        header.appendChild(el('div', 'project-total-duration', projectTotalDuration ? projectTotalDuration.textContent : ''));
+        const makeGroup = (labelText, valueText) => {
+            const g = el('div', 'header-group flex-1');
+            g.append(el('span', 'header-label', labelText), el('div', 'header-input print-header-value', valueText));
+            return g;
+        };
+        header.append(makeGroup('PROJECT 项目', projectInput ? projectInput.value : ''), makeGroup('SCENE 场景', sceneLabel || (sceneInput ? sceneInput.value : '')));
         return header;
     }
-
     function createPrintPage(entries, startIndex, sceneLabel = '', continuation = null, options = {}) {
-        const { imageUrlMap = null, firstCardByUnitId = null } = options;
-        const page = document.createElement('section');
-        page.className = 'print-page';
-        const pageContent = document.createElement('div');
-        pageContent.className = 'print-page-content';
-
+        const { imageUrlMap = null, firstCardByUnitId = null } = options, page = el('section', 'print-page'), pageContent = el('div', 'print-page-content');
         pageContent.appendChild(createPrintHeader(sceneLabel));
-
-        const grid = document.createElement('div');
-        grid.className = 'storyboard-grid print-grid';
-
-        const printColumnCount = 5;
-        // 组内共用信息只印在组的第一张卡上：firstCardByUnitId 由 buildPrintLayout 统一算好传入
-        const unitFirstMap = firstCardByUnitId instanceof Map ? firstCardByUnitId : new Map();
-
-        const printCards = [];
-        entries.forEach(({ card, slotIndex }, cardOffset) => {
-            const unitId = getShotCardUnitId(card);
-            const isUnitFirst = !isShotCardGrouped(card) || unitFirstMap.get(unitId) === card;
-            const printCard = createPrintCard(card, startIndex + cardOffset + 1, { isUnitFirst, imageUrlMap });
-            printCard.style.gridColumn = String((slotIndex % printColumnCount) * 2 + 2);
-            printCard.style.gridRow = String(Math.floor(slotIndex / printColumnCount) + 1);
+        const grid = el('div', 'storyboard-grid print-grid'), cols = 5, unitFirstMap = firstCardByUnitId instanceof Map ? firstCardByUnitId : new Map();
+        const printCards = entries.map(({ card, slotIndex }, offset) => {
+            const isUnitFirst = !isShotCardGrouped(card) || unitFirstMap.get(getShotCardUnitId(card)) === card;
+            const printCard = placeGridNode(createPrintCard(card, startIndex + offset + 1, { isUnitFirst, imageUrlMap }), (slotIndex % cols) * 2 + 2, Math.floor(slotIndex / cols) + 1);
             grid.appendChild(printCard);
-            printCards.push(printCard);
+            return printCard;
         });
-        appendPrintShotGroupConnectors(grid, entries, printColumnCount);
-        appendPrintShotGroupWrapBands(grid, entries, printColumnCount, continuation);
-        appendPrintShotGroupFrames(grid, entries, printCards, printColumnCount);
-
-        pageContent.appendChild(grid);
-        page.appendChild(pageContent);
-
+        appendPrintShotGroupConnectors(grid, entries, cols); appendPrintShotGroupWrapBands(grid, entries, cols, continuation); appendPrintShotGroupFrames(grid, entries, printCards, cols);
+        pageContent.appendChild(grid); page.appendChild(pageContent);
         return page;
     }
-
     function buildPrintLayout(imageUrlMap = null) {
         printPages.innerHTML = '';
-        let printAspect = '';
-        if (aspectRatioSelect && aspectRatioSelect.value) {
-            printAspect = aspectRatioSelect.value;
-            printPages.dataset.printAspect = printAspect;
-        } else {
-            delete printPages.dataset.printAspect;
-        }
-        const headerSource = appContainer.querySelector('.project-header');
-        const cardsPerPage = 10;
-        const pagesFragment = document.createDocumentFragment();
-        if (!headerSource) {
-            return;
-        }
-
-        // 组内共用信息只印在组的第一张卡上：整轮排版只按文档顺序找一次组首卡
+        if (aspectRatioSelect?.value) printPages.dataset.printAspect = aspectRatioSelect.value;
+        else delete printPages.dataset.printAspect;
+        if (!appContainer.querySelector('.project-header')) return;
         const firstCardByUnitId = new Map();
         storyboardGrid.querySelectorAll('.shot-card').forEach((card) => {
             const unitId = getShotCardUnitId(card);
-            if (unitId && !firstCardByUnitId.has(unitId)) {
-                firstCardByUnitId.set(unitId, card);
-            }
+            if (unitId && !firstCardByUnitId.has(unitId)) firstCardByUnitId.set(unitId, card);
         });
-        const pageOptions = { imageUrlMap, firstCardByUnitId };
-
-        const sceneSegments = getSceneSegments();
-        const groupsToPrint = sceneSegments
-            .map((segment) => ({
-                sceneLabel: getSceneSegmentDisplayLabel(segment),
-                cards: segment.cards.filter((item) => item && item.classList?.contains('shot-card'))
-            }))
-            .filter((segment) => segment.cards.length > 0);
-
-        if (groupsToPrint.length === 0) {
-            const fallbackLabel = getSceneSegmentDisplayLabel(sceneSegments[0]);
-            pagesFragment.appendChild(createPrintPage([], 0, fallbackLabel, null, pageOptions));
-            printPages.appendChild(pagesFragment);
-            isPrintLayoutReady = true;
-            return;
-        }
-
-        let printedCardCount = 0;
-        // 同一镜头组的卡片如果被分页切开，本页最后一张 / 第一张要各留一条延伸出去的斜线
-        const isSameShotUnit = (leftCard, rightCard) => Boolean(leftCard && rightCard)
-            && isShotCardGrouped(rightCard)
-            && getShotCardUnitId(leftCard) === getShotCardUnitId(rightCard);
-
-        groupsToPrint.forEach((group) => {
-            const printPagesForScene = paginatePrintCards(group.cards, 5, cardsPerPage / 5);
-            printPagesForScene.forEach((pageEntries, pageIndex) => {
-                const previousPageEntries = printPagesForScene[pageIndex - 1] || [];
-                const nextPageEntries = printPagesForScene[pageIndex + 1] || [];
-                const continuation = {
-                    continuesFromPrevious: isSameShotUnit(
-                        previousPageEntries[previousPageEntries.length - 1]?.card,
-                        pageEntries[0]?.card
-                    ),
-                    continuesOnNext: isSameShotUnit(
-                        pageEntries[pageEntries.length - 1]?.card,
-                        nextPageEntries[0]?.card
-                    )
-                };
-                pagesFragment.appendChild(
-                    createPrintPage(pageEntries, printedCardCount, group.sceneLabel, continuation, pageOptions)
-                );
-                printedCardCount += pageEntries.length;
+        const pageOptions = { imageUrlMap, firstCardByUnitId }, sceneSegments = getSceneSegments(), pagesFragment = document.createDocumentFragment();
+        const groupsToPrint = sceneSegments.map((seg) => ({ sceneLabel: getSceneSegmentDisplayLabel(seg), cards: seg.cards.filter((item) => item?.classList?.contains('shot-card')) })).filter((seg) => seg.cards.length > 0);
+        if (groupsToPrint.length === 0) pagesFragment.appendChild(createPrintPage([], 0, getSceneSegmentDisplayLabel(sceneSegments[0]), null, pageOptions));
+        else {
+            let printedCount = 0;
+            const isSameUnit = (l, r) => Boolean(l && r) && isShotCardGrouped(r) && getShotCardUnitId(l) === getShotCardUnitId(r);
+            groupsToPrint.forEach((group) => {
+                const pages = paginatePrintCards(group.cards, 5, 2);
+                pages.forEach((entries, idx) => {
+                    const prev = pages[idx - 1] || [], next = pages[idx + 1] || [];
+                    pagesFragment.appendChild(createPrintPage(entries, printedCount, group.sceneLabel, {
+                        continuesFromPrevious: isSameUnit(prev[prev.length - 1]?.card, entries[0]?.card),
+                        continuesOnNext: isSameUnit(entries[entries.length - 1]?.card, next[0]?.card)
+                    }, pageOptions));
+                    printedCount += entries.length;
+                });
             });
-        });
+        }
         printPages.appendChild(pagesFragment);
-
         isPrintLayoutReady = true;
     }
-
     function clearPrintLayout() {
-        printPages.innerHTML = '';
-        delete printPages.dataset.printAspect;
-        isPrintLayoutReady = false;
-        if (typeof activePrintBlobRevoker === 'function') {
-            try { activePrintBlobRevoker(); } catch { /* ignore */ }
-        }
+        printPages.innerHTML = ''; delete printPages.dataset.printAspect; isPrintLayoutReady = false;
+        if (typeof activePrintBlobRevoker === 'function') { try { activePrintBlobRevoker(); } catch {} }
         activePrintBlobRevoker = null;
     }
 
-    function formatUpdatedTime(value) {
-        if (!value) {
-            return '';
-        }
-        return `最近修改 ${value}`;
-    }
-
+    const collabClientId = PROJECT_PRESENCE_ID, cardReleaseTimers = new Map();
+    const formatUpdatedTime = (value) => (value ? `最近修改 ${value}` : '');
     function loadPinnedProjectIds() {
         try {
-            const raw = localStorage.getItem(PINNED_PROJECTS_KEY);
-            if (!raw) {
-                return [];
-            }
-
-            const parsed = JSON.parse(raw);
-            if (!Array.isArray(parsed)) {
-                return [];
-            }
-
-            const uniqueIds = [];
-            parsed.forEach((value) => {
-                const id = Number(value);
-                if (Number.isInteger(id) && id > 0 && !uniqueIds.includes(id)) {
-                    uniqueIds.push(id);
-                }
-            });
-            return uniqueIds;
-        } catch (_error) {
-            return [];
-        }
+            const parsed = JSON.parse(localStorage.getItem(PINNED_PROJECTS_KEY) || '[]');
+            return Array.isArray(parsed) ? [...new Set(parsed.map(Number).filter((id) => Number.isInteger(id) && id > 0))] : [];
+        } catch { return []; }
     }
-
-    function persistPinnedProjectIds() {
-        try {
-            localStorage.setItem(PINNED_PROJECTS_KEY, JSON.stringify(pinnedProjectIds));
-        } catch (error) {
-            console.warn('Persist pinned projects failed:', error);
-        }
-    }
-
-    function isProjectPinned(projectId) {
-        const normalizedId = Number(projectId);
-        return Number.isInteger(normalizedId) && pinnedProjectIds.includes(normalizedId);
-    }
-
+    const persistPinnedProjectIds = () => { try { localStorage.setItem(PINNED_PROJECTS_KEY, JSON.stringify(pinnedProjectIds)); } catch (err) { console.warn('Persist pinned projects failed:', err); } };
+    const isProjectPinned = (projectId) => Number.isInteger(Number(projectId)) && pinnedProjectIds.includes(Number(projectId));
     function sortProjectsByPinned(projects) {
-        const pinnedSet = new Set(pinnedProjectIds);
-        const pinnedMap = new Map();
-        const unpinned = [];
-
-        projects.forEach((project) => {
-            const projectId = Number(project.id);
-            if (pinnedSet.has(projectId)) {
-                pinnedMap.set(projectId, project);
-            } else {
-                unpinned.push(project);
-            }
-        });
-
-        const pinned = pinnedProjectIds
-            .map((projectId) => pinnedMap.get(projectId))
-            .filter(Boolean);
-
-        return [...pinned, ...unpinned];
+        const pinnedMap = new Map(), unpinned = [];
+        projects.forEach((p) => (isProjectPinned(p.id) ? pinnedMap.set(Number(p.id), p) : unpinned.push(p)));
+        return [...pinnedProjectIds.map((id) => pinnedMap.get(id)).filter(Boolean), ...unpinned];
     }
-
     function updatePinButtonState(pinBtn, pinned) {
-        if (!pinBtn) {
-            return;
-        }
+        if (!pinBtn) return;
         const label = pinned ? '取消置顶' : '置顶项目';
-        pinBtn.title = label;
-        pinBtn.setAttribute('aria-label', label);
-        pinBtn.setAttribute('aria-pressed', pinned ? 'true' : 'false');
+        pinBtn.title = label; pinBtn.setAttribute('aria-label', label); pinBtn.setAttribute('aria-pressed', String(Boolean(pinned)));
     }
-
     function removeProjectPin(projectId) {
-        const normalizedId = Number(projectId);
-        if (!Number.isInteger(normalizedId) || normalizedId <= 0) {
-            return;
-        }
-
-        const nextPinnedIds = pinnedProjectIds.filter((id) => id !== normalizedId);
-        if (nextPinnedIds.length === pinnedProjectIds.length) {
-            return;
-        }
-
-        pinnedProjectIds = nextPinnedIds;
-        persistPinnedProjectIds();
+        const id = Number(projectId), next = Number.isInteger(id) && id > 0 ? pinnedProjectIds.filter((item) => item !== id) : pinnedProjectIds;
+        if (next.length !== pinnedProjectIds.length) { pinnedProjectIds = next; persistPinnedProjectIds(); }
     }
-
     function toggleProjectPin(projectId) {
-        const normalizedId = Number(projectId);
-        if (!Number.isInteger(normalizedId) || normalizedId <= 0) {
-            return;
-        }
-
-        const targetIndex = pinnedProjectIds.indexOf(normalizedId);
-        if (targetIndex >= 0) {
-            pinnedProjectIds.splice(targetIndex, 1);
-        } else {
-            pinnedProjectIds.unshift(normalizedId);
-        }
-
-        persistPinnedProjectIds();
-        projectsCache = sortProjectsByPinned(projectsCache);
-        renderProjects();
+        const id = Number(projectId);
+        if (!Number.isInteger(id) || id <= 0) return;
+        const idx = pinnedProjectIds.indexOf(id);
+        if (idx >= 0) pinnedProjectIds.splice(idx, 1); else pinnedProjectIds.unshift(id);
+        persistPinnedProjectIds(); projectsCache = sortProjectsByPinned(projectsCache); renderProjects();
     }
-
     async function deleteProject(projectId, projectName) {
-        const label = (projectName || '该项目').trim();
-        const confirmed = window.confirm(`确认删除“${label}”？此操作不可恢复。`);
-        if (!confirmed) {
-            return;
-        }
-
+        if (!window.confirm(`确认删除“${(projectName || '该项目').trim()}”？此操作不可恢复。`)) return;
         try {
             await apiRequest(`/api/projects/${projectId}`, { method: 'DELETE' });
             removeProjectPin(projectId);
-            if (currentProjectId === projectId) {
-                currentProjectId = null;
-            }
+            if (currentProjectId === projectId) currentProjectId = null;
             await refreshProjects();
-        } catch (error) {
-            console.error('Delete project failed:', error);
-            alert('删除项目失败，请稍后重试。');
-        }
+        } catch (err) { console.error('Delete project failed:', err); alert('删除项目失败，请稍后重试。'); }
     }
-
     async function duplicateProject(projectId) {
         try {
             const source = await apiRequest(`/api/projects/${projectId}`);
-            const sourceName = (source?.name || '未命名项目').toString().trim() || '未命名项目';
-            const duplicateName = `${sourceName} 副本`;
-
-            await apiRequest('/api/projects', {
-                method: 'POST',
-                body: JSON.stringify({
-                    name: duplicateName,
-                    sourceProjectId: projectId
-                })
-            });
-
+            const name = `${(source?.name || '未命名项目').toString().trim() || '未命名项目'} 副本`;
+            await apiRequest('/api/projects', { method: 'POST', body: JSON.stringify({ name, sourceProjectId: projectId }) });
             await refreshProjects();
-        } catch (error) {
-            console.error('Duplicate project failed:', error);
-            alert('复制项目失败，请稍后重试。');
-        }
+        } catch (err) { console.error('Duplicate project failed:', err); alert('复制项目失败，请稍后重试。'); }
     }
-
     async function renameProject(projectId, nextName) {
-        let lease = '';
         try {
-            const source = await apiRequest(`/api/projects/${projectId}`);
-            if (!source.capabilities?.canEdit) {
-                throw new Error('你没有编辑此项目的权限。');
+            const res = await apiRequest(`/api/projects/${projectId}/ops`, { method: 'PATCH', body: JSON.stringify({ clientId: collabClientId, ops: [{ type: 'update-meta', name: nextName }] }) });
+            const cached = projectsCache.find((item) => Number(item.id) === Number(projectId));
+            if (cached) {
+                cached.name = res?.project?.name || nextName;
+                if (res?.updatedAt) cached.updatedAt = res.updatedAt;
+                if (res?.version !== undefined) cached.version = res.version;
             }
-            const lock = await apiRequest(`/api/projects/${projectId}/lock`, {
-                method: 'POST', body: JSON.stringify({ force: false })
-            });
-            lease = lock.leaseToken;
-            await apiRequest(`/api/projects/${projectId}`, {
-                method: 'PUT',
-                headers: { 'X-Edit-Lease': lease },
-                body: JSON.stringify({ name: nextName, baseVersion: source.version })
-            });
             return true;
-        } catch (error) {
-            console.error('Rename project failed:', error);
-            alert(error.status === 423 ? '项目正在由其他用户编辑，暂时不能重命名。' : (error.message || '修改项目名称失败。'));
+        } catch (err) {
+            console.error('Rename project failed:', err);
+            alert(err.status === 423 ? '项目正在由其他用户编辑，暂时不能重命名。' : (err.message || '修改项目名称失败。'));
             return false;
-        } finally {
-            if (lease) {
-                apiRequest(`/api/projects/${projectId}/lock`, {
-                    method: 'DELETE', headers: { 'X-Edit-Lease': lease }
-                }).catch(() => {});
-            }
         }
     }
 
     function startInlineProjectRename(project, titleElement) {
-        if (!titleElement || titleElement.dataset.editing === 'true') {
-            return;
-        }
-
+        if (!titleElement || titleElement.dataset.editing === 'true') return;
         const originalName = (project?.name || titleElement.textContent || '未命名项目').toString().trim() || '未命名项目';
-        let isFinalized = false;
-
-        const cleanup = () => {
+        let finalized = false;
+        const finish = async (commit) => {
+            if (finalized) return;
+            finalized = true;
+            const nextName = commit ? (titleElement.textContent || '').replace(/\s+/g, ' ').trim() : '';
             titleElement.dataset.editing = 'false';
-            titleElement.removeAttribute('contenteditable');
-            titleElement.removeAttribute('role');
-            titleElement.removeAttribute('aria-label');
+            ['contenteditable', 'role', 'aria-label'].forEach((a) => titleElement.removeAttribute(a));
             titleElement.removeEventListener('blur', onBlur);
             titleElement.removeEventListener('keydown', onKeyDown);
-        };
-
-        const cancelEdit = () => {
-            if (isFinalized) {
-                return;
-            }
-            isFinalized = true;
-            titleElement.textContent = originalName;
-            cleanup();
-        };
-
-        const commitEdit = async () => {
-            if (isFinalized) {
-                return;
-            }
-            isFinalized = true;
-
-            const nextName = (titleElement.textContent || '').replace(/\s+/g, ' ').trim();
-            cleanup();
-
-            if (!nextName) {
+            if (!commit || !nextName || nextName === originalName || !(await renameProject(project.id, nextName))) {
                 titleElement.textContent = originalName;
                 return;
             }
-            if (nextName === originalName) {
-                titleElement.textContent = originalName;
-                return;
-            }
-
-            const renamed = await renameProject(project.id, nextName);
-            if (!renamed) {
-                titleElement.textContent = originalName;
-                return;
-            }
-
             project.name = nextName;
             titleElement.textContent = nextName;
             await refreshProjects();
         };
-
-        const onBlur = () => {
-            void commitEdit();
-        };
-
-        const onKeyDown = (event) => {
-            if (event.key === 'Enter') {
-                event.preventDefault();
-                titleElement.blur();
-                return;
-            }
-
-            if (event.key === 'Escape') {
-                event.preventDefault();
-                cancelEdit();
-            }
-        };
-
+        const onBlur = () => { void finish(true); };
+        const onKeyDown = (e) => { if (e.key === 'Enter') { e.preventDefault(); titleElement.blur(); } else if (e.key === 'Escape') { e.preventDefault(); void finish(false); } };
         titleElement.dataset.editing = 'true';
-        titleElement.setAttribute('contenteditable', 'true');
-        titleElement.setAttribute('role', 'textbox');
-        titleElement.setAttribute('aria-label', '项目名称');
+        Object.entries({ contenteditable: 'true', role: 'textbox', 'aria-label': '项目名称' }).forEach(([k, v]) => titleElement.setAttribute(k, v));
         titleElement.focus();
         titleElement.addEventListener('blur', onBlur);
         titleElement.addEventListener('keydown', onKeyDown);
-
-        const selection = window.getSelection && window.getSelection();
-        if (selection) {
-            const range = document.createRange();
-            range.selectNodeContents(titleElement);
-            selection.removeAllRanges();
-            selection.addRange(range);
-        }
+        const sel = window.getSelection?.();
+        if (sel) { const r = document.createRange(); r.selectNodeContents(titleElement); sel.removeAllRanges(); sel.addRange(r); }
     }
+
+    function applyAdminGroupCollapsed(section, btn, groupKey, nextCollapsed, persist = true) {
+        section.classList.toggle('is-collapsed', nextCollapsed);
+        btn.setAttribute('aria-expanded', String(!nextCollapsed));
+        btn.setAttribute('aria-label', nextCollapsed ? '展开项目' : '折叠项目');
+        btn.textContent = nextCollapsed ? '▸' : '▾';
+        if (!persist) return;
+        const groups = loadCollapsedAdminGroups();
+        if (nextCollapsed) groups[groupKey] = true; else delete groups[groupKey];
+        saveCollapsedAdminGroups(groups);
+    }
+
+    const openProjectSafely = (id) => openProject(id).catch((err) => { console.error('Open project failed:', err); alert('打开项目失败。'); });
+
+    projectsGrid?.addEventListener('click', async (event) => {
+        const target = event.target;
+        if (!(target instanceof Element)) return;
+        if (target.closest('#create-project-btn')) {
+            try { const created = await apiRequest('/api/projects', { method: 'POST' }); await refreshProjects(); await openProject(created.id); }
+            catch (err) { console.error('Create project failed:', err); alert('创建项目失败，请检查服务是否已启动。'); }
+            return;
+        }
+        const collapseBtn = target.closest('.account-project-collapse-btn');
+        if (collapseBtn) {
+            const section = collapseBtn.closest('.account-project-group');
+            if (section) applyAdminGroupCollapsed(section, collapseBtn, section.dataset.groupKey || '', !section.classList.contains('is-collapsed'));
+            return;
+        }
+        const card = target.closest('.project-card'), project = card ? projectsCache.find((item) => String(item.id) === card.dataset.projectId) : null;
+        if (!project) return;
+        if (target.closest('.project-delete-btn')) { event.preventDefault(); event.stopPropagation(); deleteProject(project.id, project.name); }
+        else if (target.closest('.project-duplicate-btn')) { event.preventDefault(); event.stopPropagation(); duplicateProject(project.id); }
+        else if (target.closest('.project-pin-btn')) { event.preventDefault(); event.stopPropagation(); toggleProjectPin(project.id); }
+        else if (target.closest('.project-card-title')) {
+            const titleEl = target.closest('.project-card-title');
+            if (titleEl.dataset.editing === 'true') return;
+            event.preventDefault(); event.stopPropagation();
+            if (isMobileView) openProjectSafely(project.id);
+            else if (project.capabilities?.canEdit) startInlineProjectRename(project, titleEl);
+        } else if (target.closest('.project-card-cover')) openProjectSafely(project.id);
+    });
 
     function renderProjects() {
         projectsGrid.innerHTML = '';
         const isAdminHome = Boolean(appUser?.isAdmin);
         projectsGrid.classList.toggle('is-admin-grouped', isAdminHome);
-
-        const createProjectCard = () => {
-            const createWrap = document.createElement('article');
-            createWrap.className = 'new-project-card';
-            createWrap.innerHTML = `
-                <button type="button" class="new-project-btn" id="create-project-btn">+</button>
-                <p class="new-project-title">创建新项目</p>
-            `;
-            createWrap.querySelector('#create-project-btn').addEventListener('click', async () => {
-                try {
-                    const created = await apiRequest('/api/projects', {
-                        method: 'POST'
-                    });
-                    await refreshProjects();
-                    await openProject(created.id);
-                } catch (error) {
-                    console.error('Create project failed:', error);
-                    alert('创建项目失败，请检查服务是否已启动。');
-                }
-            });
-            return createWrap;
+        const buildNewCard = () => {
+            const card = el('article', 'new-project-card');
+            card.append(el('button', 'new-project-btn', '+', { type: 'button', id: 'create-project-btn' }), el('p', 'new-project-title', '创建新项目'));
+            return card;
         };
-
-        const createProjectElement = (project) => {
-            const fragment = projectCardTemplate.content.cloneNode(true);
-            const card = fragment.querySelector('.project-card');
-            const cover = fragment.querySelector('.project-card-cover');
-            const coverInner = fragment.querySelector('.project-card-cover-inner');
-            const duplicateBtn = fragment.querySelector('.project-duplicate-btn');
-            const deleteBtn = fragment.querySelector('.project-delete-btn');
-            const pinBtn = fragment.querySelector('.project-pin-btn');
-            const title = fragment.querySelector('.project-card-title');
-            const updated = fragment.querySelector('.project-card-updated');
-            const pinned = isProjectPinned(project.id);
-            const accessRole = String(project.accessRole || '').toLowerCase();
-
-            title.textContent = project.name || '未命名项目';
-            updated.textContent = formatUpdatedTime(project.updatedAt);
+        const buildCard = (project) => {
+            const frag = projectCardTemplate.content.cloneNode(true), card = frag.querySelector('.project-card');
+            const coverInner = frag.querySelector('.project-card-cover-inner'), title = frag.querySelector('.project-card-title');
+            const pinned = isProjectPinned(project.id), accessRole = String(project.accessRole || '').toLowerCase();
+            card.dataset.projectId = String(project.id);
             if (accessRole) card.dataset.accessRole = accessRole;
             card.classList.toggle('pinned', pinned);
-            updatePinButtonState(pinBtn, pinned);
-            const hasPreviewImage = Boolean(project.previewImage);
-            card.classList.toggle('no-preview', !hasPreviewImage);
-
-            if (hasPreviewImage) {
-                coverInner.style.backgroundImage = `url(${project.previewImage})`;
-            }
-
-            cover.addEventListener('click', () => {
-                openProject(project.id).catch((error) => {
-                    console.error('Open project failed:', error);
-                    alert('打开项目失败。');
-                });
-            });
-
-            if (project.capabilities?.canEdit) {
-                title.addEventListener('click', (event) => {
-                    event.preventDefault();
-                    event.stopPropagation();
-                    if (isMobileView) {
-                        // 手机端禁止行内改名：点标题直接打开项目
-                        openProject(project.id).catch((error) => {
-                            console.error('Open project failed:', error);
-                            alert('打开项目失败。');
-                        });
-                        return;
-                    }
-                    startInlineProjectRename(project, title);
-                });
-            } else {
-                title.classList.add('is-readonly');
-                if (isMobileView) {
-                    // 手机端只读项目同样点标题直接打开
-                    title.addEventListener('click', (event) => {
-                        event.preventDefault();
-                        event.stopPropagation();
-                        openProject(project.id).catch((error) => {
-                            console.error('Open project failed:', error);
-                            alert('打开项目失败。');
-                        });
-                    });
-                }
-            }
-
-            if (deleteBtn) {
-                deleteBtn.classList.toggle('hidden', !project.capabilities?.canDelete);
-                deleteBtn.addEventListener('click', (event) => {
-                    event.preventDefault();
-                    event.stopPropagation();
-                    deleteProject(project.id, project.name);
-                });
-            }
-
-            if (duplicateBtn) {
-                duplicateBtn.classList.toggle('hidden', !project.capabilities?.canDuplicate);
-                duplicateBtn.addEventListener('click', (event) => {
-                    event.preventDefault();
-                    event.stopPropagation();
-                    duplicateProject(project.id);
-                });
-            }
-
-            if (pinBtn) {
-                pinBtn.addEventListener('click', (event) => {
-                    event.preventDefault();
-                    event.stopPropagation();
-                    toggleProjectPin(project.id);
-                });
-            }
-
-            card.dataset.projectId = String(project.id);
-            return fragment;
+            card.classList.toggle('no-preview', !project.previewImage);
+            if (project.previewImage && coverInner) coverInner.style.backgroundImage = `url(${project.previewImage})`;
+            title.textContent = project.name || '未命名项目';
+            if (!project.capabilities?.canEdit) title.classList.add('is-readonly');
+            frag.querySelector('.project-card-updated').textContent = formatUpdatedTime(project.updatedAt);
+            updatePinButtonState(frag.querySelector('.project-pin-btn'), pinned);
+            frag.querySelector('.project-delete-btn')?.classList.toggle('hidden', !project.capabilities?.canDelete);
+            frag.querySelector('.project-duplicate-btn')?.classList.toggle('hidden', !project.capabilities?.canDuplicate);
+            return frag;
         };
+        if (!isAdminHome) { projectsCache.forEach((p) => projectsGrid.appendChild(buildCard(p))); projectsGrid.appendChild(buildNewCard()); return; }
 
-        if (!isAdminHome) {
-            projectsCache.forEach((project) => projectsGrid.appendChild(createProjectElement(project)));
-            projectsGrid.appendChild(createProjectCard());
-            return;
-        }
-
-        const groupsByOwner = new Map();
-        const currentOwner = {
-            id: appUser.id,
-            username: appUser.username,
-            displayName: appUser.displayName || appUser.username
-        };
-        groupsByOwner.set(String(currentOwner.id), { owner: currentOwner, projects: [] });
-
-        projectsCache.forEach((project) => {
-            const owner = project.owner || currentOwner;
-            const key = String(owner.id ?? owner.username);
+        const currentOwner = { id: appUser.id, username: appUser.username, displayName: appUser.displayName || appUser.username };
+        const groupsByOwner = new Map([[String(currentOwner.id), { owner: currentOwner, projects: [] }]]);
+        projectsCache.forEach((p) => {
+            const owner = p.owner || currentOwner, key = String(owner.id ?? owner.username);
             if (!groupsByOwner.has(key)) groupsByOwner.set(key, { owner, projects: [] });
-            groupsByOwner.get(key).projects.push(project);
+            groupsByOwner.get(key).projects.push(p);
         });
-
-        const groups = Array.from(groupsByOwner.values()).sort((left, right) => {
-            const leftIsCurrent = Number(left.owner.id) === Number(appUser.id);
-            const rightIsCurrent = Number(right.owner.id) === Number(appUser.id);
-            if (leftIsCurrent !== rightIsCurrent) return leftIsCurrent ? -1 : 1;
-            return String(left.owner.displayName || left.owner.username).localeCompare(
-                String(right.owner.displayName || right.owner.username),
-                'zh-Hans-CN'
-            );
+        const collapsedGroups = loadCollapsedAdminGroups();
+        const groups = Array.from(groupsByOwner.values()).sort((a, b) => {
+            const aSelf = Number(a.owner.id) === Number(appUser.id);
+            if (aSelf !== (Number(b.owner.id) === Number(appUser.id))) return aSelf ? -1 : 1;
+            return String(a.owner.displayName || a.owner.username).localeCompare(String(b.owner.displayName || b.owner.username), 'zh-Hans-CN');
         });
-
         groups.forEach(({ owner, projects }) => {
-            const section = document.createElement('section');
-            section.className = 'account-project-group';
-            const groupKey = String(owner.id ?? owner.username);
-            const collapsedGroups = loadCollapsedAdminGroups();
-            const isCollapsed = Boolean(collapsedGroups[groupKey]);
-
-            const divider = document.createElement('header');
-            divider.className = 'account-project-divider';
-            divider.innerHTML = `
-                <button type="button" class="scene-divider-toggle-btn account-project-collapse-btn" aria-label="折叠项目" aria-expanded="true">▾</button>
-                <span class="account-project-divider-line" aria-hidden="true"></span>
-                <div class="account-project-divider-label">
-                    <span class="account-project-online-dot" aria-hidden="true"></span>
-                    <strong class="account-project-owner"></strong>
-                    <span class="account-project-meta"></span>
-                </div>
-                <span class="account-project-divider-line" aria-hidden="true"></span>
-            `;
-            divider.querySelector('.account-project-owner').textContent = owner.displayName || owner.username;
-            divider.querySelector('.account-project-meta').textContent = `@${owner.username} · ${projects.length} 个项目`;
-            const onlineDot = divider.querySelector('.account-project-online-dot');
-            onlineDot.dataset.userId = String(owner.id);
-            onlineDot.title = '当前未打开项目';
-
-            const grid = document.createElement('div');
-            grid.className = 'account-project-grid';
-            projects.forEach((project) => grid.appendChild(createProjectElement(project)));
-            if (Number(owner.id) === Number(appUser.id)) grid.appendChild(createProjectCard());
-
-            const collapseButton = divider.querySelector('.account-project-collapse-btn');
-            const setCollapsed = (nextCollapsed) => {
-                section.classList.toggle('is-collapsed', nextCollapsed);
-                collapseButton.setAttribute('aria-expanded', String(!nextCollapsed));
-                collapseButton.setAttribute('aria-label', nextCollapsed ? '展开项目' : '折叠项目');
-                collapseButton.textContent = nextCollapsed ? '▸' : '▾';
-                const nextGroups = loadCollapsedAdminGroups();
-                if (nextCollapsed) nextGroups[groupKey] = true;
-                else delete nextGroups[groupKey];
-                saveCollapsedAdminGroups(nextGroups);
-            };
-            collapseButton.addEventListener('click', () => setCollapsed(!section.classList.contains('is-collapsed')));
-            setCollapsed(isCollapsed);
-
-            section.appendChild(divider);
-            section.appendChild(grid);
+            const groupKey = String(owner.id ?? owner.username), section = el('section', 'account-project-group', '', { 'data-group-key': groupKey });
+            const divider = el('header', 'account-project-divider');
+            const collapseBtn = el('button', 'scene-divider-toggle-btn account-project-collapse-btn', '▾', { type: 'button', 'aria-label': '折叠项目', 'aria-expanded': 'true' });
+            const labelBox = el('div', 'account-project-divider-label');
+            labelBox.append(
+                el('span', 'account-project-online-dot', '', { 'aria-hidden': 'true', 'data-user-id': String(owner.id), title: '当前未打开项目' }),
+                el('strong', 'account-project-owner', owner.displayName || owner.username),
+                el('span', 'account-project-meta', `@${owner.username} · ${projects.length} 个项目`)
+            );
+            divider.append(collapseBtn, el('span', 'account-project-divider-line', '', { 'aria-hidden': 'true' }), labelBox, el('span', 'account-project-divider-line', '', { 'aria-hidden': 'true' }));
+            const grid = el('div', 'account-project-grid');
+            projects.forEach((p) => grid.appendChild(buildCard(p)));
+            if (Number(owner.id) === Number(appUser.id)) grid.appendChild(buildNewCard());
+            applyAdminGroupCollapsed(section, collapseBtn, groupKey, Boolean(collapsedGroups[groupKey]), false);
+            section.append(divider, grid);
             projectsGrid.appendChild(section);
         });
     }
@@ -5693,36 +2583,22 @@ document.addEventListener('DOMContentLoaded', async () => {
         adminPresenceRefreshPromise = (async () => {
             try {
                 const payload = await apiRequest('/api/admin/project-presence');
-                const activeUserIds = new Set((payload?.userIds || []).map(String));
+                const activeIds = new Set((payload?.userIds || []).map(String));
                 projectsGrid.querySelectorAll('.account-project-online-dot[data-user-id]').forEach((dot) => {
-                    const isOnline = activeUserIds.has(dot.dataset.userId);
-                    dot.classList.toggle('is-online', isOnline);
-                    dot.title = isOnline ? '已打开项目' : '当前未打开项目';
+                    const on = activeIds.has(dot.dataset.userId);
+                    dot.classList.toggle('is-online', on);
+                    dot.title = on ? '已打开项目' : '当前未打开项目';
                 });
-            } catch (error) {
-                console.warn('Refresh project presence failed:', error);
-            }
+            } catch (err) { console.warn('Refresh project presence failed:', err); }
         })();
-        try {
-            return await adminPresenceRefreshPromise;
-        } finally {
-            adminPresenceRefreshPromise = null;
-        }
+        try { return await adminPresenceRefreshPromise; } finally { adminPresenceRefreshPromise = null; }
     }
 
     async function refreshProjects() {
-        const perfMeta = {
-            sort: projectSortSelect.value,
-            searchLength: projectSearchInput.value.trim().length,
-            projectCount: 0
-        };
-        const params = new URLSearchParams();
-        params.set('sort', projectSortSelect.value);
+        const perfMeta = { sort: projectSortSelect.value, searchLength: projectSearchInput.value.trim().length, projectCount: 0 };
+        const params = new URLSearchParams({ sort: projectSortSelect.value });
         const keyword = projectSearchInput.value.trim();
-        if (keyword) {
-            params.set('search', keyword);
-        }
-
+        if (keyword) params.set('search', keyword);
         await perfMeasureAsync('refreshProjects', async () => {
             try {
                 const projects = await apiRequest(`/api/projects?${params.toString()}`);
@@ -5730,8 +2606,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                 projectsCache = sortProjectsByPinned(projects);
                 renderProjects();
                 await refreshAdminPresence();
-            } catch (error) {
-                console.error('Load project list failed:', error);
+            } catch (err) {
+                console.error('Load project list failed:', err);
                 projectsGrid.innerHTML = '<p style="color:#ef4444;font-size:1rem;">项目列表加载失败，请检查服务端是否已正常启动。</p>';
             }
         }, () => perfMeta);
@@ -5742,72 +2618,30 @@ document.addEventListener('DOMContentLoaded', async () => {
         setMultiSelectMode(false);
         isRestoringState = true;
         try {
-            if (projectInput) {
-                projectInput.value = snapshot?.name || '';
-            }
-            if (sceneInput) {
-                sceneInput.value = snapshot?.scene || '';
-            }
-
+            if (projectInput) projectInput.value = snapshot?.name || '';
+            if (sceneInput) sceneInput.value = snapshot?.scene || '';
             const targetAspect = snapshot?.aspectRatio || '16/9';
-            const hasOption = Array.from(aspectRatioSelect.options).some((option) => option.value === targetAspect);
-            aspectRatioSelect.value = hasOption ? targetAspect : '16/9';
+            aspectRatioSelect.value = Array.from(aspectRatioSelect.options).some((o) => o.value === targetAspect) ? targetAspect : '16/9';
             document.documentElement.style.setProperty('--shot-aspect', aspectRatioSelect.value);
-
-            hoveredImageUploadContext = null;
-            storyboardGrid.innerHTML = '';
-            sceneDividerTriggerEl = null;
-            cardInsertLayer = null;
-            shotCount = 0;
+            hoveredImageUploadContext = null; storyboardGrid.innerHTML = ''; sceneDividerTriggerEl = null; cardInsertLayer = null; shotCount = 0;
             const shots = Array.isArray(snapshot?.shots) ? snapshot.shots : [];
-            if (shots.length === 0 && seedEmptyProject) {
-                for (let i = 0; i < DEFAULT_NEW_PROJECT_SHOT_COUNT; i += 1) {
-                    addShot(false);
-                }
-            } else {
-                shots.forEach((shotData) => {
-                    if (isSceneDividerShot(shotData)) {
-                        addSceneDivider({ animate: false, shouldSave: false, dividerData: shotData });
-                        return;
-                    }
-                    addShot(false, shotData);
-                });
-            }
+            if (shots.length === 0 && seedEmptyProject) { for (let i = 0; i < DEFAULT_NEW_PROJECT_SHOT_COUNT; i += 1) addShot(false); }
+            else shots.forEach((s) => (isSceneDividerShot(s) ? addSceneDivider({ animate: false, shouldSave: false, dividerData: s }) : addShot(false, s)));
             updateShotNumbers();
-        } finally {
-            isRestoringState = false;
-            applyEditorAccess();
-        }
+        } finally { isRestoringState = false; applyEditorAccess(); }
     }
 
     function applyProjectToEditor(project) {
-        const perfStartedAt = perfNow();
-        const perfMeta = {
-            projectId: project?.id || null,
-            incomingShots: Array.isArray(project?.shots) ? project.shots.length : 0,
-            renderedCards: 0,
-            renderedDividers: 0
-        };
+        const perfStartedAt = perfNow(), perfMeta = { projectId: project?.id || null, incomingShots: Array.isArray(project?.shots) ? project.shots.length : 0, renderedCards: 0, renderedDividers: 0 };
         resetProjectHistoryState();
-        currentProject = project;
-        currentProjectId = project.id;
-        currentProjectVersion = project.version;
-        currentRundown = project.rundown || { version: 1, days: [] };
-        currentCapabilities = project.capabilities || {};
-        takeoverNoticeShown = false;
+        currentProject = project; currentProjectId = project.id; currentProjectVersion = project.version;
+        currentRundown = project.rundown || { version: 1, days: [] }; currentCapabilities = project.capabilities || {};
         sessionStorage.setItem(PROJECT_STORAGE_KEY, String(project.id));
         syncKnownServerImageIds(project.shots);
-
         renderEditorSnapshot(project, { seedEmptyProject: true });
-        hasUnsavedChanges = false;
-        setSaveStatusState('saved');
-        projectHistory.reset(buildHistorySnapshot());
-        updateHistoryButtons();
-
-        if (perfState.enabled) {
-            perfMeta.renderedCards = storyboardGrid.querySelectorAll('.shot-card').length;
-            perfMeta.renderedDividers = storyboardGrid.querySelectorAll('.scene-divider').length;
-        }
+        hasUnsavedChanges = false; setSaveStatusState('saved');
+        projectHistory.reset(buildHistorySnapshot()); updateHistoryButtons();
+        if (perfState.enabled) { perfMeta.renderedCards = storyboardGrid.querySelectorAll('.shot-card').length; perfMeta.renderedDividers = storyboardGrid.querySelectorAll('.scene-divider').length; }
         perfRecord('applyProjectToEditor', perfNow() - perfStartedAt, perfMeta);
     }
 
@@ -5817,234 +2651,112 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     function normalizeSnapshotShot(shot) {
         if (!shot || typeof shot !== 'object') return shot;
-        if (isSceneDividerShot(shot)) {
-            return {
-                type: 'scene-divider',
-                label: typeof shot.label === 'string' ? shot.label : '',
-                collapsed: Boolean(shot.collapsed),
-                cardId: normalizeCardId(shot.cardId)
-            };
-        }
-        // 与 serializeCard 的输出字段对齐，避免服务端缺失可选字段时被误判为“有改动”
+        const str = (v) => (typeof v === 'string' ? v : '');
+        if (isSceneDividerShot(shot)) return { type: 'scene-divider', label: str(shot.label), collapsed: Boolean(shot.collapsed), cardId: normalizeCardId(shot.cardId) };
         return {
-            shotUnitId: typeof shot.shotUnitId === 'string' ? shot.shotUnitId : '',
-            cardId: normalizeCardId(shot.cardId),
-            headerColor: typeof shot.headerColor === 'string' && shot.headerColor ? shot.headerColor : DEFAULT_SCENE_HEADER_COLOR,
-            vfx: Boolean(shot.vfx),
-            timeRange: typeof shot.timeRange === 'string' ? shot.timeRange : '',
-            move: typeof shot.move === 'string' && shot.move ? shot.move : 'Static固定',
-            action: typeof shot.action === 'string' ? shot.action : '',
-            shotSize: typeof shot.shotSize === 'string' ? shot.shotSize : '',
-            cameraMovement: typeof shot.cameraMovement === 'string' ? shot.cameraMovement : '',
-            camera: typeof shot.camera === 'string' ? shot.camera : '',
-            dialogue: typeof shot.dialogue === 'string' ? shot.dialogue : '',
-            actionHtml: typeof shot.actionHtml === 'string' ? shot.actionHtml : '',
-            cameraHtml: typeof shot.cameraHtml === 'string' ? shot.cameraHtml : '',
-            dialogueHtml: typeof shot.dialogueHtml === 'string' ? shot.dialogueHtml : '',
-            imageId: typeof shot.imageId === 'string' ? shot.imageId : '',
-            imageSrc: typeof shot.imageSrc === 'string' ? shot.imageSrc : '',
-            hasImage: Boolean(shot.hasImage)
+            shotUnitId: str(shot.shotUnitId), cardId: normalizeCardId(shot.cardId), headerColor: str(shot.headerColor) || DEFAULT_SCENE_HEADER_COLOR,
+            vfx: Boolean(shot.vfx), timeRange: str(shot.timeRange), move: str(shot.move) || 'Static固定', action: str(shot.action),
+            shotSize: str(shot.shotSize), cameraMovement: str(shot.cameraMovement), camera: str(shot.camera), dialogue: str(shot.dialogue),
+            actionHtml: str(shot.actionHtml), cameraHtml: str(shot.cameraHtml), dialogueHtml: str(shot.dialogueHtml),
+            imageId: str(shot.imageId), imageSrc: str(shot.imageSrc), hasImage: Boolean(shot.hasImage)
         };
     }
 
     function cloneSnapshot(project) {
-        const shots = Array.isArray(project?.shots)
-            ? project.shots.map((shot) => normalizeSnapshotShot(shot))
-            : [];
         let rundown;
-        try {
-            rundown = project?.rundown ? JSON.parse(JSON.stringify(project.rundown)) : { version: 1, days: [] };
-        } catch {
-            rundown = { version: 1, days: [] };
-        }
-        return {
-            name: project?.name || '',
-            scene: project?.scene || '',
-            aspectRatio: project?.aspectRatio || '16/9',
-            shots,
-            rundown
-        };
+        try { rundown = project?.rundown ? JSON.parse(JSON.stringify(project.rundown)) : { version: 1, days: [] }; } catch { rundown = { version: 1, days: [] }; }
+        return { name: project?.name || '', scene: project?.scene || '', aspectRatio: project?.aspectRatio || '16/9', shots: Array.isArray(project?.shots) ? project.shots.map(normalizeSnapshotShot) : [], rundown };
     }
 
     function ensureCollabClient() {
         if (collabClient) return collabClient;
-        collabClient = createCollabClient({
-            apiRequest,
-            clientId: PROJECT_PRESENCE_ID,
-            onInit: handleCollabInit,
-            onCollaborators: handleCollaborators,
-            onLocks: handleLocks,
-            onProjectUpdated: applyRemoteProjectUpdate,
-            onConnectionStateChange: handleCollabConnectionState
-        });
-        return collabClient;
+        return (collabClient = createCollabClient({
+            apiRequest, clientId: collabClientId, mode: 'delta', onInit: handleCollabInit,
+            onCollaborators: handleCollaborators, onLocks: handleLocks, onProjectUpdated: applyRemoteProjectUpdate, onConnectionStateChange: handleCollabConnectionState
+        }));
     }
 
     function teardownCollab() {
-        if (focusReleaseTimer) { clearTimeout(focusReleaseTimer); focusReleaseTimer = null; }
+        for (const t of cardReleaseTimers.values()) clearTimeout(t);
+        cardReleaseTimers.clear();
         if (metaReleaseTimer) { clearTimeout(metaReleaseTimer); metaReleaseTimer = null; }
-        activeLockItemKey = '';
-        orderLockHeld = false;
-        rundownLockHeld = false;
-        if (collabClient) {
-            try { collabClient.disconnect(); } catch { /* ignore */ }
-        }
-        remoteItemLocks = new Map();
-        activeCollaborators = [];
-        currentProjectItemLocks = [];
-        collabConnectionState = 'idle';
-        lastSyncedSnapshot = null;
-        offlineDraftPending = false;
-        collabPausedForPrint = false;
+        activeLockItemKey = ''; orderLockHeld = false; rundownLockHeld = false;
+        if (collabClient) { try { collabClient.disconnect(); } catch {} }
+        remoteItemLocks = new Map(); activeCollaborators = []; currentProjectItemLocks = [];
+        collabConnectionState = 'idle'; lastSyncedSnapshot = null; offlineDraftPending = false; collabPausedForPrint = false;
         lockBlockedItemKeys.clear();
     }
 
     function rebuildRemoteItemLocks() {
         remoteItemLocks = new Map();
-        (currentProjectItemLocks || []).forEach((lock) => {
-            if (!lock || !lock.itemKey) return;
-            const isMine = Boolean(lock.clientId && lock.clientId === PROJECT_PRESENCE_ID);
-            if (!isMine) remoteItemLocks.set(lock.itemKey, lock);
-        });
+        (currentProjectItemLocks || []).forEach((lock) => { if (lock?.itemKey && (!lock.clientId || lock.clientId !== collabClientId)) remoteItemLocks.set(lock.itemKey, lock); });
+    }
+
+    async function resyncProjectFromServer(projectId) {
+        if (!projectId || isShareMode) return;
+        try {
+            const fresh = await apiRequest(`/api/projects/${projectId}?clientId=${encodeURIComponent(collabClientId)}`);
+            if (fresh && Number(currentProjectId) === Number(projectId)) applyRemoteProjectUpdate({ project: fresh, version: fresh.version, actorClientId: '' });
+        } catch (err) { console.warn('Resync project failed:', err); }
     }
 
     function handleCollabInit(data) {
         if (Array.isArray(data?.collaborators)) activeCollaborators = data.collaborators;
-        if (Array.isArray(data?.itemLocks)) {
-            currentProjectItemLocks = data.itemLocks;
-            rebuildRemoteItemLocks();
-        }
+        if (Array.isArray(data?.itemLocks)) { currentProjectItemLocks = data.itemLocks; rebuildRemoteItemLocks(); }
         applyRemoteItemLocksToDom();
         renderCollabStatusBanner();
+        const localVersion = Number.isInteger(currentProjectVersion) ? currentProjectVersion : (currentProject?.version ?? 0);
+        if (Number.isInteger(data?.version) && currentProjectId && data.version > localVersion) resyncProjectFromServer(currentProjectId);
     }
 
-    function handleCollaborators(list) {
-        activeCollaborators = Array.isArray(list) ? list : [];
-        renderCollabStatusBanner();
-    }
+    function handleCollaborators(list) { activeCollaborators = Array.isArray(list) ? list : []; renderCollabStatusBanner(); }
 
     function handleLocks(list) {
         currentProjectItemLocks = Array.isArray(list) ? list : [];
-        rebuildRemoteItemLocks();
-        applyRemoteItemLocksToDom();
-        if (lockBlockedItemKeys.size > 0) {
-            Array.from(lockBlockedItemKeys).forEach((key) => {
-                if (!remoteItemLocks.has(key)) lockBlockedItemKeys.delete(key);
-            });
-        }
+        rebuildRemoteItemLocks(); applyRemoteItemLocksToDom();
+        Array.from(lockBlockedItemKeys).forEach((k) => { if (!remoteItemLocks.has(k)) lockBlockedItemKeys.delete(k); });
         renderCollabStatusBanner();
-        if (lockBlockedItemKeys.size === 0 && hasUnsavedChanges && !saveConflictActive && !editorReadOnly) {
-            scheduleSaveState();
-        }
+        if (lockBlockedItemKeys.size === 0 && hasUnsavedChanges && !saveConflictActive && !editorReadOnly) scheduleSaveState();
     }
 
     function handleCollabConnectionState(state, info = {}) {
         collabConnectionState = state;
         if (state === 'connected') {
             offlineDraftPending = Boolean(currentCapabilities.canEdit && loadOfflineOpsDraft(currentProjectId));
-            if (info && info.canResubmitDraft) {
-                resubmitOfflineDraft();
-            }
+            if (info?.canResubmitDraft) resubmitOfflineDraft();
         }
         renderCollabStatusBanner();
     }
 
     async function resubmitOfflineDraft() {
         if (!currentProjectId || isShareMode || !currentCapabilities.canEdit) return;
-        const projectId = currentProjectId;
-        const draft = loadOfflineOpsDraft(projectId);
-        if (!draft || draft.length === 0) {
-            offlineDraftPending = false;
-            return;
-        }
-        // 同一会话里若仍有未保存改动，直接重新 diff 全量提交，避免漏掉草稿之后的编辑
-        if (hasUnsavedChanges && lastSyncedSnapshot) {
-            offlineDraftPending = false;
-            scheduleSaveState();
-            return;
-        }
+        const projectId = currentProjectId, draft = loadOfflineOpsDraft(projectId);
+        if (!draft?.length) { offlineDraftPending = false; return; }
+        if (hasUnsavedChanges && lastSyncedSnapshot) { offlineDraftPending = false; scheduleSaveState(); return; }
         try {
             const result = await ensureCollabClient().sendOps(projectId, draft);
             if (currentProjectId !== projectId) return;
-            clearOfflineOpsDraft(projectId);
-            offlineDraftPending = false;
-            if (result && Number.isInteger(result.version)) currentProjectVersion = result.version;
+            clearOfflineOpsDraft(projectId); offlineDraftPending = false;
+            if (Number.isInteger(result?.version)) currentProjectVersion = result.version;
             if (result?.project) {
-                currentProject = result.project;
-                syncKnownServerImageIds(result.project.shots);
-                lastSyncedSnapshot = cloneSnapshot(result.project);
-                if (!hasUnsavedChanges) {
-                    applyProjectToEditor(result.project);
-                    switchToEditor({ syncHistory: false });
-                }
+                currentProject = result.project; syncKnownServerImageIds(result.project.shots); lastSyncedSnapshot = cloneSnapshot(result.project);
+                if (!hasUnsavedChanges) { applyProjectToEditor(result.project); switchToEditor({ syncHistory: false }); }
             }
-            setSaveStatusState('saved');
-            renderCollabStatusBanner();
-        } catch {
-            offlineDraftPending = true;
-            saveOfflineOpsDraft(projectId, draft);
-            renderCollabStatusBanner();
-        }
+            setSaveStatusState('saved'); renderCollabStatusBanner();
+        } catch { offlineDraftPending = true; saveOfflineOpsDraft(projectId, draft); renderCollabStatusBanner(); }
     }
 
-    function createSaveStatusIndicator() {
-        const status = document.createElement('span');
-        status.className = 'save-status-indicator';
-        status.setAttribute('role', 'status');
-        status.setAttribute('aria-live', 'polite');
-        const dot = document.createElement('span');
-        dot.className = 'save-status-dot';
-        dot.setAttribute('aria-hidden', 'true');
-        const label = document.createElement('span');
-        label.className = 'save-status-label';
-        label.textContent = '已保存';
-        status.append(dot, label);
-        saveStatusElement = status;
-        return status;
-    }
+    const createSaveStatusIndicator = () => (saveStatusElement = createBannerStatusBadge('', '已保存'));
 
     function createCollabPopover(members) {
-        const list = Array.isArray(members) ? members : [];
-        const popover = document.createElement('div');
-        popover.className = 'edit-lock-collab-popover';
-        popover.setAttribute('role', 'tooltip');
-
-        const title = document.createElement('div');
-        title.className = 'edit-lock-collab-popover-title';
-        title.textContent = list.length === 1
-            ? '当前编辑者'
-            : `在线协作者（${list.length}）`;
-        popover.appendChild(title);
-
-        const ul = document.createElement('ul');
-        ul.className = 'edit-lock-collab-popover-list';
-        const currentUserId = Number(accessContext?.user?.id);
-        list.forEach((member) => {
-            const li = document.createElement('li');
-            li.className = 'edit-lock-collab-popover-item';
-            const name = member.displayName || member.username || '';
-            li.appendChild(createAvatarElement({
-                name,
-                username: member.username || '',
-                avatarUrl: member.avatarUrl || '',
-                className: 'edit-lock-popover-avatar'
-            }));
-            const nameSpan = document.createElement('span');
-            nameSpan.className = 'edit-lock-popover-name';
-            nameSpan.textContent = name;
-            li.appendChild(nameSpan);
-            if (member.userId != null && Number(member.userId) === currentUserId) {
-                const selfTag = document.createElement('span');
-                selfTag.className = 'edit-lock-popover-tag';
-                selfTag.textContent = '我';
-                li.appendChild(selfTag);
-            }
-            if (member.canEdit === false) {
-                const readonlyTag = document.createElement('span');
-                readonlyTag.className = 'edit-lock-popover-tag is-readonly';
-                readonlyTag.textContent = '只读';
-                li.appendChild(readonlyTag);
-            }
+        const list = Array.isArray(members) ? members : [], popover = el('div', 'edit-lock-collab-popover', '', { role: 'tooltip' });
+        popover.appendChild(el('div', 'edit-lock-collab-popover-title', list.length === 1 ? '当前编辑者' : `在线协作者（${list.length}）`));
+        const ul = el('ul', 'edit-lock-collab-popover-list'), currentUserId = Number(accessContext?.user?.id);
+        list.forEach((m) => {
+            const li = el('li', 'edit-lock-collab-popover-item'), name = m.displayName || m.username || '';
+            li.append(createAvatarElement({ name, username: m.username || '', avatarUrl: m.avatarUrl || '', className: 'edit-lock-popover-avatar' }), el('span', 'edit-lock-popover-name', name));
+            if (m.userId != null && Number(m.userId) === currentUserId) li.appendChild(el('span', 'edit-lock-popover-tag', '我'));
+            if (m.canEdit === false) li.appendChild(el('span', 'edit-lock-popover-tag is-readonly', '只读'));
             ul.appendChild(li);
         });
         popover.appendChild(ul);
@@ -6052,209 +2764,87 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 
     function orderCollaboratorsWithSelfFirst(members) {
-        const list = Array.isArray(members) ? members : [];
-        const currentUserId = Number(accessContext?.user?.id);
+        const list = Array.isArray(members) ? members : [], currentUserId = Number(accessContext?.user?.id);
         if (!Number.isFinite(currentUserId)) return list;
-        return [...list].sort((left, right) => {
-            const leftIsSelf = left?.userId != null && Number(left.userId) === currentUserId ? 0 : 1;
-            const rightIsSelf = right?.userId != null && Number(right.userId) === currentUserId ? 0 : 1;
-            return leftIsSelf - rightIsSelf;
-        });
+        return [...list].sort((a, b) => (a?.userId != null && Number(a.userId) === currentUserId ? 0 : 1) - (b?.userId != null && Number(b.userId) === currentUserId ? 0 : 1));
     }
 
     function buildMultiCollabBanner(members) {
         if (!editLockBanner) return;
         const orderedMembers = orderCollaboratorsWithSelfFirst(members);
-        editLockBanner.innerHTML = '';
-        saveStatusElement = null;
+        editLockBanner.innerHTML = ''; saveStatusElement = null;
         editLockBanner.classList.remove('hidden', 'has-actions', 'has-readonly-status');
         editLockBanner.classList.add('has-editor', 'has-save-status', 'is-multi-collab');
         editLockBanner.dataset.tone = 'editing';
-
-        const main = document.createElement('div');
-        main.className = 'edit-lock-main';
-        const stack = document.createElement('div');
-        stack.className = 'edit-lock-avatar-stack';
-        const visible = orderedMembers.slice(0, 3);
-        visible.forEach((member) => {
-            stack.appendChild(createAvatarElement({
-                name: member.displayName || member.username || '',
-                username: member.username || '',
-                avatarUrl: member.avatarUrl || '',
-                className: 'edit-lock-stack-avatar'
-            }));
-        });
-        if (orderedMembers.length > visible.length) {
-            const more = document.createElement('span');
-            more.className = 'edit-lock-avatar-more';
-            more.textContent = `+${orderedMembers.length - visible.length}`;
-            stack.appendChild(more);
-        }
-        main.appendChild(stack);
-
-        const text = document.createElement('span');
-        text.className = 'edit-lock-message';
-        const count = document.createElement('span');
-        count.className = 'edit-lock-name';
-        count.textContent = `${orderedMembers.length} 人协同中`;
-        text.appendChild(count);
-        main.appendChild(text);
-        main.appendChild(createSaveStatusIndicator());
-        editLockBanner.appendChild(main);
-        editLockBanner.appendChild(createCollabPopover(orderedMembers));
+        const main = el('div', 'edit-lock-main'), stack = el('div', 'edit-lock-avatar-stack'), visible = orderedMembers.slice(0, 3);
+        visible.forEach((m) => stack.appendChild(createAvatarElement({ name: m.displayName || m.username || '', username: m.username || '', avatarUrl: m.avatarUrl || '', className: 'edit-lock-stack-avatar' })));
+        if (orderedMembers.length > visible.length) stack.appendChild(el('span', 'edit-lock-avatar-more', `+${orderedMembers.length - visible.length}`));
+        const text = el('span', 'edit-lock-message');
+        text.appendChild(el('span', 'edit-lock-name', `${orderedMembers.length} 人协同中`));
+        main.append(stack, text, createSaveStatusIndicator());
+        editLockBanner.append(main, createCollabPopover(orderedMembers));
         editLockBanner.removeAttribute('title');
-        renderSaveStatus();
-        syncEditLockCompactMode();
+        renderSaveStatus(); syncEditLockCompactMode();
     }
 
     function renderCollabStatusBanner() {
-        if (!editLockBanner || isShareMode || isMobileView) return;
-        if (!currentProjectId || saveConflictActive) return;
-
+        if (!editLockBanner || isShareMode || isMobileView || !currentProjectId || saveConflictActive) return;
         const self = accessContext?.user || {};
-        const selfName = self.displayName || self.username || '我';
-        const canEdit = Boolean(currentCapabilities.canEdit);
-
-        if (!canEdit) {
-            const editors = activeCollaborators.filter((member) => member && member.canEdit);
-            const holder = editors[0] || null;
-            if (holder) {
-                setLockBanner('', {
-                    editor: {
-                        name: holder.displayName || holder.username || '',
-                        username: holder.username || '',
-                        avatarUrl: holder.avatarUrl || ''
-                    },
-                    stateText: '正在编辑',
-                    showReadonlyStatus: true
-                });
-            } else {
-                setLockBanner('你对该项目拥有只读权限。');
-            }
+        if (!currentCapabilities.canEdit) {
+            const holder = activeCollaborators.find((m) => m?.canEdit) || null;
+            if (holder) setLockBanner('', { editor: { name: holder.displayName || holder.username || '', username: holder.username || '', avatarUrl: holder.avatarUrl || '' }, stateText: '正在编辑', showReadonlyStatus: true });
+            else setLockBanner('你对该项目拥有只读权限。');
             return;
         }
-
-        if (collabConnectionState === 'reconnecting' || offlineDraftPending) {
-            setLockBanner('网络已断开，改动已暂存本地，正在重连…', { tone: 'offline' });
-            return;
-        }
-
-        if (activeCollaborators.length > 1) {
-            buildMultiCollabBanner(activeCollaborators);
-            return;
-        }
-
-        setLockBanner('', {
-            showSaveStatus: true,
-            editor: {
-                name: selfName,
-                username: self.username || '',
-                avatarUrl: self.avatarUrl || ''
-            },
-            stateText: '正在编辑'
-        });
+        if (collabConnectionState === 'reconnecting' || offlineDraftPending) return setLockBanner('网络已断开，改动已暂存本地，正在重连…', { tone: 'offline' });
+        if (activeCollaborators.length > 1) return buildMultiCollabBanner(activeCollaborators);
+        setLockBanner('', { showSaveStatus: true, editor: { name: self.displayName || self.username || '我', username: self.username || '', avatarUrl: self.avatarUrl || '' }, stateText: '正在编辑' });
     }
 
     function setCardControlsDisabled(card, disabled) {
-        card.querySelectorAll('[contenteditable]').forEach((el) => {
-            el.setAttribute('contenteditable', disabled ? 'false' : (editorReadOnly ? 'false' : 'true'));
-            el.setAttribute('aria-readonly', (disabled || editorReadOnly) ? 'true' : 'false');
-        });
-        card.querySelectorAll('input, select, button').forEach((control) => {
-            if (control.closest('.card-remote-lock-badge')) return;
-            control.disabled = disabled ? true : Boolean(editorReadOnly);
-        });
+        const ro = disabled || editorReadOnly;
+        card.querySelectorAll('[contenteditable]').forEach((n) => { n.setAttribute('contenteditable', ro ? 'false' : 'true'); n.setAttribute('aria-readonly', String(Boolean(ro))); });
+        card.querySelectorAll('input, select, button').forEach((ctrl) => { if (!ctrl.closest('.card-remote-lock-badge')) ctrl.disabled = Boolean(ro); });
     }
 
     function renderCardLockBadge(card, lock, itemKey) {
-        const isShotCard = card.classList.contains('shot-card');
-        const mount = isShotCard ? card.querySelector('.header-right-actions') : card;
+        const mount = card.classList.contains('shot-card') ? card.querySelector('.header-right-actions') : card;
         if (!mount) return;
         let badge = card.querySelector('.card-remote-lock-badge');
-        const name = lock.displayName || lock.username || '协作者';
-        const canTakeover = Boolean(currentCapabilities.canForceLock);
+        const name = lock.displayName || lock.username || '协作者', canTakeover = Boolean(currentCapabilities.canForceLock);
         const signature = `${lock.userId || ''}|${lock.avatarUrl || ''}|${name}|${canTakeover ? '1' : '0'}`;
-        if (badge && badge.dataset.lockSignature === signature) {
-            if (badge.parentElement !== mount) mount.appendChild(badge);
-            return;
-        }
-        if (!badge) {
-            badge = document.createElement('div');
-            badge.className = 'card-remote-lock-badge';
-        }
-        badge.innerHTML = '';
-        badge.dataset.lockSignature = signature;
-        badge.appendChild(createAvatarElement({
-            name,
-            username: lock.username || '',
-            avatarUrl: lock.avatarUrl || '',
-            className: 'card-remote-lock-avatar'
-        }));
-        if (canTakeover) {
-            badge.title = `${name}正在编辑（点击接管）`;
-            badge.classList.add('is-takeoverable');
-            badge.onclick = (event) => {
-                event.stopPropagation();
-                event.preventDefault();
-                if (window.confirm(`确认强制接管 ${name} 对这张卡片的编辑？`)) {
-                    forceTakeoverCardLock(itemKey);
-                }
-            };
-        } else {
-            badge.title = `${name}正在编辑`;
-            badge.classList.remove('is-takeoverable');
-            badge.onclick = null;
-        }
-        if (badge.parentElement !== mount) {
-            mount.appendChild(badge);
-        }
+        if (badge && badge.dataset.lockSignature === signature) { if (badge.parentElement !== mount) mount.appendChild(badge); return; }
+        if (!badge) badge = el('div', 'card-remote-lock-badge');
+        badge.innerHTML = ''; badge.dataset.lockSignature = signature;
+        badge.appendChild(createAvatarElement({ name, username: lock.username || '', avatarUrl: lock.avatarUrl || '', className: 'card-remote-lock-avatar' }));
+        badge.classList.toggle('is-takeoverable', canTakeover);
+        badge.title = canTakeover ? `${name}正在编辑（点击接管）` : `${name}正在编辑`;
+        badge.onclick = canTakeover ? (e) => { e.stopPropagation(); e.preventDefault(); if (window.confirm(`确认强制接管 ${name} 对这张卡片的编辑？`)) forceTakeoverCardLock(itemKey); } : null;
+        if (badge.parentElement !== mount) mount.appendChild(badge);
     }
 
     async function forceTakeoverCardLock(itemKey) {
         if (!collabClient) return;
-        const result = await collabClient.claimLock(itemKey, { force: true });
-        if (result && result.ok) {
-            remoteItemLocks.delete(itemKey);
-            applyRemoteItemLocksToDom();
-            activeLockItemKey = itemKey;
-        } else if (result && result.lock) {
-            showClipboardToast(`${result.lock.displayName || result.lock.username || '协作者'} 正在编辑该卡片`);
-        }
+        const res = await collabClient.claimLock(itemKey, { force: true });
+        if (res?.ok) { remoteItemLocks.delete(itemKey); applyRemoteItemLocksToDom(); activeLockItemKey = itemKey; }
+        else if (res?.lock) showClipboardToast(`${res.lock.displayName || res.lock.username || '协作者'} 正在编辑该卡片`);
     }
 
     function applyMetaLockToDom() {
-        const metaLock = remoteItemLocks.get('meta');
-        const locked = Boolean(metaLock) && !editorReadOnly;
-        const name = metaLock ? (metaLock.displayName || metaLock.username || '协作者') : '';
-        if (projectInput) {
-            projectInput.readOnly = editorReadOnly || locked;
-            if (locked) projectInput.title = `${name}正在编辑项目信息`;
-            else projectInput.removeAttribute('title');
-        }
-        if (aspectRatioSelect) {
-            aspectRatioSelect.disabled = editorReadOnly || locked;
-            if (locked) aspectRatioSelect.title = `${name}正在编辑项目信息`;
-            else aspectRatioSelect.removeAttribute('title');
-        }
-        if (projectHeader) projectHeader.classList.toggle('is-meta-remote-locked', locked);
+        const metaLock = remoteItemLocks.get('meta'), locked = Boolean(metaLock) && !editorReadOnly;
+        const title = locked ? `${metaLock.displayName || metaLock.username || '协作者'}正在编辑项目信息` : '';
+        if (projectInput) { projectInput.readOnly = editorReadOnly || locked; if (title) projectInput.title = title; else projectInput.removeAttribute('title'); }
+        if (aspectRatioSelect) { aspectRatioSelect.disabled = editorReadOnly || locked; if (title) aspectRatioSelect.title = title; else aspectRatioSelect.removeAttribute('title'); }
+        projectHeader?.classList.toggle('is-meta-remote-locked', locked);
     }
 
     function applyRemoteItemLocksToDom() {
         if (!storyboardGrid) return;
         storyboardGrid.querySelectorAll('.shot-card, .scene-divider').forEach((card) => {
-            const cardId = normalizeCardId(card.dataset.cardId);
-            const itemKey = cardId ? `card:${cardId}` : '';
-            const lock = itemKey ? remoteItemLocks.get(itemKey) : null;
-            if (lock) {
-                card.classList.add('is-remote-locked');
-                setCardControlsDisabled(card, true);
-                renderCardLockBadge(card, lock, itemKey);
-            } else {
-                card.classList.remove('is-remote-locked');
-                const badge = card.querySelector('.card-remote-lock-badge');
-                if (badge) badge.remove();
-                setCardControlsDisabled(card, false);
-            }
+            const cardId = normalizeCardId(card.dataset.cardId), itemKey = cardId ? `card:${cardId}` : '', lock = itemKey ? remoteItemLocks.get(itemKey) : null;
+            card.classList.toggle('is-remote-locked', Boolean(lock));
+            if (lock) { setCardControlsDisabled(card, true); renderCardLockBadge(card, lock, itemKey); }
+            else { card.querySelector('.card-remote-lock-badge')?.remove(); setCardControlsDisabled(card, false); }
         });
         applyMetaLockToDom();
     }
@@ -6262,30 +2852,23 @@ document.addEventListener('DOMContentLoaded', async () => {
     function getCardLockInfo(target) {
         if (!(target instanceof Element)) return null;
         const card = target.closest('.shot-card, .scene-divider');
-        if (!card || !storyboardGrid.contains(card)) return null;
-        const cardId = normalizeCardId(card.dataset.cardId);
-        if (!cardId) return null;
-        return { card, cardId, itemKey: `card:${cardId}` };
+        const cardId = card && storyboardGrid.contains(card) ? normalizeCardId(card.dataset.cardId) : '';
+        return cardId ? { card, cardId, itemKey: `card:${cardId}` } : null;
     }
 
+    const clearCardReleaseTimer = (itemKey) => { const t = cardReleaseTimers.get(itemKey); if (t) { clearTimeout(t); cardReleaseTimers.delete(itemKey); } };
+
     function claimCardLock(itemKey) {
-        if (!collabClient || editorReadOnly || isShareMode || !itemKey) return;
-        if (remoteItemLocks.has(itemKey)) return;
+        if (!collabClient || editorReadOnly || isShareMode || !itemKey || remoteItemLocks.has(itemKey)) return;
+        clearCardReleaseTimer(itemKey);
         if (activeLockItemKey && activeLockItemKey !== itemKey) {
-            const previous = activeLockItemKey;
-            if (focusReleaseTimer) { clearTimeout(focusReleaseTimer); focusReleaseTimer = null; }
-            focusReleaseTimer = setTimeout(() => {
-                focusReleaseTimer = null;
-                if (activeLockItemKey !== previous) releaseCardLock(previous);
-            }, 250);
+            const prev = activeLockItemKey;
+            clearCardReleaseTimer(prev);
+            cardReleaseTimers.set(prev, setTimeout(() => { cardReleaseTimers.delete(prev); if (activeLockItemKey !== prev) releaseCardLock(prev); }, 250));
         }
         activeLockItemKey = itemKey;
-        collabClient.claimLock(itemKey).then((result) => {
-            if (result && result.ok === false && result.lock) {
-                remoteItemLocks.set(itemKey, result.lock);
-                applyRemoteItemLocksToDom();
-                showClipboardToast(`${result.lock.displayName || result.lock.username || '协作者'} 正在编辑该卡片`);
-            }
+        collabClient.claimLock(itemKey).then((res) => {
+            if (res?.ok === false && res.lock) { remoteItemLocks.set(itemKey, res.lock); applyRemoteItemLocksToDom(); showClipboardToast(`${res.lock.displayName || res.lock.username || '协作者'} 正在编辑该卡片`); }
         }).catch(() => {});
     }
 
@@ -6297,37 +2880,27 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     function scheduleReleaseCard(itemKey) {
         if (!itemKey) return;
-        if (focusReleaseTimer) { clearTimeout(focusReleaseTimer); focusReleaseTimer = null; }
-        focusReleaseTimer = setTimeout(() => {
-            focusReleaseTimer = null;
+        clearCardReleaseTimer(itemKey);
+        cardReleaseTimers.set(itemKey, setTimeout(() => {
+            cardReleaseTimers.delete(itemKey);
             if (activeLockItemKey !== itemKey) return;
             if (itemKey.startsWith('card:')) {
                 const cardId = normalizeCardId(itemKey.slice(5));
-                const cardEl = cardId
-                    ? getStoryboardContentNodes().find((el) => normalizeCardId(el.dataset.cardId) === cardId)
-                    : null;
-                const active = document.activeElement;
-                if (cardEl && active && cardEl.contains(active)) return;
+                const cardEl = cardId ? getStoryboardContentNodes().find((n) => normalizeCardId(n.dataset.cardId) === cardId) : null;
+                if (cardEl && document.activeElement && cardEl.contains(document.activeElement)) return;
             }
             activeLockItemKey = '';
             releaseCardLock(itemKey);
-        }, 250);
+        }, 250));
     }
 
+    const notifyRemoteCardLocked = (itemKey) => { const lock = remoteItemLocks.get(itemKey); showClipboardToast(`${lock?.displayName || lock?.username || '协作者'} 正在编辑该卡片`); };
+
     function handleStoryboardPointerDown(event) {
-        if (editorReadOnly || isShareMode) return;
-        const target = event.target;
-        if (!(target instanceof Element)) return;
-        if (target.closest('.card-remote-lock-badge')) return;
-        const info = getCardLockInfo(target);
+        if (editorReadOnly || isShareMode || !(event.target instanceof Element) || event.target.closest('.card-remote-lock-badge')) return;
+        const info = getCardLockInfo(event.target);
         if (!info) return;
-        if (remoteItemLocks.has(info.itemKey)) {
-            event.preventDefault();
-            event.stopPropagation();
-            const lock = remoteItemLocks.get(info.itemKey);
-            showClipboardToast(`${lock?.displayName || lock?.username || '协作者'} 正在编辑该卡片`);
-            return;
-        }
+        if (remoteItemLocks.has(info.itemKey)) { event.preventDefault(); event.stopPropagation(); return notifyRemoteCardLocked(info.itemKey); }
         claimCardLock(info.itemKey);
     }
 
@@ -6335,267 +2908,219 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (editorReadOnly || isShareMode) return;
         const info = getCardLockInfo(event.target);
         if (!info) return;
-        if (remoteItemLocks.has(info.itemKey)) {
-            if (typeof event.target.blur === 'function') event.target.blur();
-            const lock = remoteItemLocks.get(info.itemKey);
-            showClipboardToast(`${lock?.displayName || lock?.username || '协作者'} 正在编辑该卡片`);
-            return;
-        }
+        if (remoteItemLocks.has(info.itemKey)) { event.target.blur?.(); return notifyRemoteCardLocked(info.itemKey); }
         claimCardLock(info.itemKey);
     }
 
     function handleStoryboardFocusOut(event) {
         if (editorReadOnly || isShareMode) return;
-        const info = getCardLockInfo(event.target);
-        if (!info) return;
-        const next = event.relatedTarget;
-        if (next instanceof Element && info.card.contains(next)) return;
-        // 点击非聚焦控件时 relatedTarget 为 null，也要在 250ms 后尝试释放；
-        // 定时器内会再次检查焦点是否仍在这张卡里。
-        if (next instanceof Element && storyboardGrid.contains(next)) return; // 另一张卡由它的 focusin 处理
+        const info = getCardLockInfo(event.target), next = event.relatedTarget;
+        if (!info || (next instanceof Element && info.card.contains(next))) return;
         scheduleReleaseCard(info.itemKey);
     }
 
     function claimMetaLock() {
-        if (!collabClient || editorReadOnly || isShareMode) return;
-        if (remoteItemLocks.has('meta')) return;
-        collabClient.claimLock('meta').then((result) => {
-            if (result && result.ok === false && result.lock) {
-                remoteItemLocks.set('meta', result.lock);
-                applyMetaLockToDom();
-                showClipboardToast(`${result.lock.displayName || result.lock.username || '协作者'} 正在编辑项目信息`);
-            }
+        if (!collabClient || editorReadOnly || isShareMode || remoteItemLocks.has('meta')) return;
+        collabClient.claimLock('meta').then((r) => {
+            if (r?.ok === false && r.lock) { remoteItemLocks.set('meta', r.lock); applyMetaLockToDom(); showClipboardToast(`${r.lock.displayName || r.lock.username || '协作者'} 正在编辑项目信息`); }
         }).catch(() => {});
     }
 
     function scheduleReleaseMeta() {
-        if (metaReleaseTimer) { clearTimeout(metaReleaseTimer); metaReleaseTimer = null; }
-        metaReleaseTimer = setTimeout(() => {
-            metaReleaseTimer = null;
-            const active = document.activeElement;
-            if (active === projectInput || active === aspectRatioSelect) return;
-            if (collabClient) collabClient.releaseLock('meta').catch(() => {});
-        }, 300);
+        if (metaReleaseTimer) clearTimeout(metaReleaseTimer);
+        metaReleaseTimer = setTimeout(() => { metaReleaseTimer = null; if (!isMetaFocused()) collabClient?.releaseLock('meta').catch(() => {}); }, 300);
     }
 
     function claimOrderLock() {
         if (!collabClient || editorReadOnly || isShareMode || orderLockHeld) return;
         orderLockHeld = true;
-        collabClient.claimLock('order').then((result) => {
-            if (result && result.ok === false && result.lock) {
-                orderLockHeld = false;
-                showClipboardToast(`${result.lock.displayName || result.lock.username || '协作者'} 正在调整排序`);
-            }
-        }).catch(() => { orderLockHeld = false; });
+        collabClient.claimLock('order').then((r) => { if (r?.ok === false && r.lock) { orderLockHeld = false; showClipboardToast(`${r.lock.displayName || r.lock.username || '协作者'} 正在调整排序`); } }).catch(() => { orderLockHeld = false; });
     }
-
-    function releaseOrderLock() {
-        if (!collabClient || !orderLockHeld) return;
-        orderLockHeld = false;
-        collabClient.releaseLock('order').catch(() => {});
-    }
+    const releaseOrderLock = () => { if (collabClient && orderLockHeld) { orderLockHeld = false; collabClient.releaseLock('order').catch(() => {}); } };
 
     function claimRundownLock() {
         if (!collabClient || editorReadOnly || isShareMode || rundownLockHeld) return;
         rundownLockHeld = true;
-        collabClient.claimLock('rundown').then((result) => {
-            if (result && result.ok === false && result.lock) {
-                rundownLockHeld = false;
-                showClipboardToast(`${result.lock.displayName || result.lock.username || '协作者'} 正在编辑 Rundown`);
-            }
-        }).catch(() => { rundownLockHeld = false; });
+        collabClient.claimLock('rundown').then((r) => { if (r?.ok === false && r.lock) { rundownLockHeld = false; showClipboardToast(`${r.lock.displayName || r.lock.username || '协作者'} 正在编辑 Rundown`); } }).catch(() => { rundownLockHeld = false; });
     }
+    const releaseRundownLock = () => { if (collabClient && rundownLockHeld) { rundownLockHeld = false; collabClient.releaseLock('rundown').catch(() => {}); } };
 
-    function releaseRundownLock() {
-        if (!collabClient || !rundownLockHeld) return;
-        rundownLockHeld = false;
-        collabClient.releaseLock('rundown').catch(() => {});
-    }
+    const isMetaFocused = () => Boolean(document.activeElement && (document.activeElement === projectInput || document.activeElement === aspectRatioSelect));
 
-    function isMetaFocused() {
-        const active = document.activeElement;
-        if (!active) return false;
-        return active === projectInput || active === aspectRatioSelect;
-    }
-
-    function stableStringifyLocal(value) {
-        if (value === null || typeof value !== 'object') return JSON.stringify(value === undefined ? null : value);
-        if (Array.isArray(value)) return `[${value.map((item) => stableStringifyLocal(item)).join(',')}]`;
-        return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${stableStringifyLocal(value[key])}`).join(',')}}`;
+    function valuesEqualLocal(a, b, ignoreKey = '') {
+        if (a === b) return true;
+        if (a == null || b == null) return a == null && b == null;
+        if (typeof a === 'number' && typeof b === 'number') return Number.isNaN(a) && Number.isNaN(b);
+        if (typeof a !== 'object' || typeof b !== 'object') return false;
+        if (Array.isArray(a)) return Array.isArray(b) && a.length === b.length && a.every((v, i) => valuesEqualLocal(v, b[i]));
+        if (Array.isArray(b)) return false;
+        let ac = 0, bc = 0;
+        for (const k in a) if (Object.prototype.hasOwnProperty.call(a, k) && k !== ignoreKey) { ac += 1; if (!Object.prototype.hasOwnProperty.call(b, k) || !valuesEqualLocal(a[k], b[k])) return false; }
+        for (const k in b) if (Object.prototype.hasOwnProperty.call(b, k) && k !== ignoreKey) bc += 1;
+        return ac === bc;
     }
 
     function itemsContentEqualLocal(left, right) {
-        const a = { ...left };
-        const b = { ...right };
-        const sameImageId = String(left?.imageId || '') === String(right?.imageId || '');
-        if (sameImageId && typeof right?.imageSrc === 'string' && !right.imageSrc.startsWith('data:')) {
-            delete a.imageSrc;
-            delete b.imageSrc;
-        }
-        return stableStringifyLocal(a) === stableStringifyLocal(b);
+        if (left === right) return true;
+        if (!left || !right || typeof left !== 'object' || typeof right !== 'object') return false;
+        const leftSrc = typeof left.imageSrc === 'string' ? left.imageSrc : '';
+        const rightSrc = typeof right.imageSrc === 'string' ? right.imageSrc : '';
+        const ignoreSrc = String(left.imageId || '') === String(right.imageId || '') && !leftSrc.startsWith('data:') && !rightSrc.startsWith('data:');
+        return valuesEqualLocal(left, right, ignoreSrc ? 'imageSrc' : '');
     }
 
-    function isRemoteItemUnchanged(el, item) {
-        const local = serializeStoryboardItem(el);
-        if (!local) return false;
-        return itemsContentEqualLocal(local, item);
-    }
+    const isRemoteItemUnchanged = (node, item) => { const local = serializeStoryboardItem(node); return local ? itemsContentEqualLocal(local, item) : false; };
 
     function reconcileRemoteStoryboard(project, protectedCardIds) {
-        const remoteShots = (Array.isArray(project?.shots) ? project.shots : []).map((shot) => normalizeSnapshotShot(shot));
+        const remoteShots = (Array.isArray(project?.shots) ? project.shots : []).map(normalizeSnapshotShot);
         const remoteIds = new Set(remoteShots.map((item) => normalizeCardId(item?.cardId)).filter(Boolean));
         const existing = new Map();
-        storyboardGrid.querySelectorAll(':scope > .shot-card, :scope > .scene-divider').forEach((el) => {
-            const id = normalizeCardId(el.dataset.cardId);
-            if (id && !existing.has(id)) existing.set(id, el);
+        storyboardGrid.querySelectorAll(':scope > .shot-card, :scope > .scene-divider').forEach((n) => {
+            const id = normalizeCardId(n.dataset.cardId); if (id && !existing.has(id)) existing.set(id, n);
         });
-
         remoteShots.forEach((item) => {
             const id = normalizeCardId(item?.cardId);
-            if (!id) return;
-            const isDivider = isSceneDividerShot(item);
+            if (!id || protectedCardIds.has(id)) return;
             const current = existing.get(id);
-            if (current) {
-                if (protectedCardIds.has(id)) return;
-                if (isRemoteItemUnchanged(current, item)) return;
-                const replacement = isDivider
-                    ? addSceneDivider({ animate: false, shouldSave: false, dividerData: item })
-                    : addShot(false, item);
-                if (replacement) {
-                    if (current.isConnected) current.replaceWith(replacement);
-                    existing.set(id, replacement);
-                }
+            if (current && isRemoteItemUnchanged(current, item)) return;
+            if (current && current.classList.contains('scene-divider') === isSceneDividerShot(item)) {
+                const updated = updateStoryboardItemInPlace(current, item);
+                if (updated) existing.set(id, updated);
                 return;
             }
-            // 本地已删除（受保护）的卡片不要被远端重新创建，保留删除意图待下次保存
-            if (protectedCardIds.has(id)) return;
-            const created = isDivider
-                ? addSceneDivider({ animate: false, shouldSave: false, dividerData: item })
-                : addShot(false, item);
-            if (created) existing.set(id, created);
+            const created = createStoryboardItemForData(item);
+            if (created) { if (current?.isConnected) current.replaceWith(created); existing.set(id, created); }
         });
-        existing.forEach((el, id) => {
-            if (!remoteIds.has(id) && !protectedCardIds.has(id) && el.isConnected) {
-                el.remove();
-            }
-        });
-
-        // 仅移动错位节点，按远端顺序重排，尽量不打断当前焦点
-        const desired = remoteShots
-            .map((item) => existing.get(normalizeCardId(item?.cardId)))
-            .filter((el) => el && el.isConnected);
-        desired.forEach((node, index) => {
-            const prev = index > 0 ? desired[index - 1] : null;
-            if (prev) {
-                if (node.previousElementSibling === prev) return;
-                storyboardGrid.insertBefore(node, prev.nextElementSibling);
-            } else {
-                const first = getStoryboardContentNodes()[0];
-                if (first === node) return;
-                if (first) storyboardGrid.insertBefore(node, first);
-                else appendStoryboardItem(node);
-            }
+        existing.forEach((n, id) => { if (!remoteIds.has(id) && !protectedCardIds.has(id) && n.isConnected) n.remove(); });
+        const desired = remoteShots.map((item) => existing.get(normalizeCardId(item?.cardId))).filter((n) => n?.isConnected);
+        desired.forEach((node, idx) => {
+            const prev = idx > 0 ? desired[idx - 1] : null;
+            if (prev) { if (node.previousElementSibling !== prev) storyboardGrid.insertBefore(node, prev.nextElementSibling); }
+            else { const first = getStoryboardContentNodes()[0]; if (first !== node) { if (first) storyboardGrid.insertBefore(node, first); else appendStoryboardItem(node); } }
         });
     }
 
-    function updateBaselineFromRemote(project) {
-        // 基线始终代表“服务端最新状态”。受保护的本地改动不在 DOM 上被覆盖，
-        // 但仍会相对新基线呈现为差异，下一次保存时自然提交。
-        lastSyncedSnapshot = cloneSnapshot(project);
+    const updateBaselineFromRemote = (project) => { lastSyncedSnapshot = cloneSnapshot(project); };
+
+    function applyDeltaOpsToProject(baseProject, ops, metaProject) {
+        if (!baseProject || !Array.isArray(ops)) return null;
+        const next = { ...baseProject, ...(metaProject && typeof metaProject === 'object' ? metaProject : {}), shots: Array.isArray(baseProject.shots) ? baseProject.shots.map((s) => (s && typeof s === 'object' ? { ...s } : s)) : [], rundown: baseProject.rundown };
+        const findIdx = (id) => { const nid = normalizeCardId(id); return nid ? next.shots.findIndex((s) => normalizeCardId(s?.cardId) === nid) : -1; };
+        for (const op of ops) {
+            if (!op || typeof op !== 'object') return null;
+            if (op.type === 'update-meta') {
+                if (op.name != null) next.name = String(op.name).trim() || '未命名项目';
+                if (op.scene != null) next.scene = String(op.scene);
+                if (op.aspectRatio != null) next.aspectRatio = String(op.aspectRatio) || '16/9';
+            } else if (op.type === 'upsert-item') {
+                if (!op.item || typeof op.item !== 'object') return null;
+                const item = { ...op.item }, existingIdx = findIdx(item.cardId);
+                if (existingIdx >= 0) { next.shots[existingIdx] = item; continue; }
+                let idx = op.afterCardId ? findIdx(op.afterCardId) : -1;
+                if (idx >= 0) idx += 1; else if (op.beforeCardId) idx = findIdx(op.beforeCardId);
+                if (idx < 0 && op.insertIndex !== undefined && op.insertIndex !== null && op.insertIndex !== '' && typeof op.insertIndex !== 'boolean' && Number.isInteger(Number(op.insertIndex))) {
+                    idx = Math.max(0, Math.min(next.shots.length, Number(op.insertIndex)));
+                }
+                next.shots.splice(idx < 0 ? next.shots.length : idx, 0, item);
+            } else if (op.type === 'delete-items') {
+                const ids = new Set((op.cardIds || []).map(normalizeCardId).filter(Boolean));
+                if (ids.size) next.shots = next.shots.filter((s) => !ids.has(normalizeCardId(s?.cardId)));
+            } else if (op.type === 'reorder-items') {
+                const byId = new Map(), inBase = new Set(), orderedBase = [], leading = [], trailing = new Map();
+                next.shots.forEach((s) => { const id = normalizeCardId(s?.cardId); if (id && !byId.has(id)) byId.set(id, s); });
+                (op.orderedCardIds || []).map(normalizeCardId).filter(Boolean).forEach((id) => { if (!inBase.has(id) && byId.has(id)) { orderedBase.push(byId.get(id)); inBase.add(id); } });
+                let anchor = null;
+                next.shots.forEach((s) => {
+                    const id = normalizeCardId(s?.cardId);
+                    if (id && inBase.has(id)) { anchor = id; return; }
+                    if (anchor === null) leading.push(s); else { if (!trailing.has(anchor)) trailing.set(anchor, []); trailing.get(anchor).push(s); }
+                });
+                const reordered = [...leading];
+                orderedBase.forEach((s) => { reordered.push(s); const t = trailing.get(normalizeCardId(s?.cardId)); if (t) reordered.push(...t); });
+                next.shots = reordered;
+            } else if (op.type === 'update-group' || op.type === 'ungroup-cards') {
+                const ids = new Set((op.cardIds || []).map(normalizeCardId).filter(Boolean));
+                const uid = op.type === 'update-group' ? (typeof op.shotUnitId === 'string' ? op.shotUnitId.trim() : '') : '';
+                next.shots = next.shots.map((s) => (!s || typeof s !== 'object' || isSceneDividerShot(s) || !ids.has(normalizeCardId(s.cardId)) ? s : { ...s, shotUnitId: op.type === 'update-group' ? uid : createShotUnitId() }));
+            } else if (op.type === 'update-rundown') next.rundown = op.rundown ?? { version: 1, days: [] };
+            else return null;
+        }
+        return next;
     }
 
     function applyRemoteProjectUpdate(payload) {
-        if (!payload || !payload.project) return;
-        if (payload.actorClientId && payload.actorClientId === PROJECT_PRESENCE_ID) return;
-        const project = payload.project;
-        if (!currentProjectId || project.id !== currentProjectId) return;
-        if (isShareMode) return;
+        if (!payload || !currentProjectId || isShareMode) return;
+        if (payload.actorClientId && payload.actorClientId === collabClientId) return;
+        if (payload.project?.id !== undefined && Number(payload.project.id) !== Number(currentProjectId)) return;
+        if (Number.isInteger(payload.version) && Number.isInteger(currentProjectVersion) && payload.version <= currentProjectVersion) return;
 
-        const localSnapshot = buildStateSnapshot();
-        const localDiff = lastSyncedSnapshot ? computeProjectDiffOps(lastSyncedSnapshot, localSnapshot) : [];
+        let remoteProject = Array.isArray(payload?.project?.shots) ? payload.project : null;
+        if (!remoteProject && currentProject && Array.isArray(payload?.ops) && payload.version === currentProjectVersion + 1) {
+            remoteProject = applyDeltaOpsToProject(currentProject, payload.ops, payload.project);
+        }
+        if (!remoteProject) return resyncProjectFromServer(currentProjectId);
+
+        syncKnownServerImageIds(remoteProject.shots);
+        const localDiff = lastSyncedSnapshot ? computeProjectDiffOps(lastSyncedSnapshot, buildStateSnapshot()) : [];
         const protectedCardIds = new Set();
         const focusInfo = getCardLockInfo(document.activeElement);
         if (focusInfo) protectedCardIds.add(focusInfo.cardId);
-        if (collabClient && typeof collabClient.getHeldLocks === 'function') {
-            collabClient.getHeldLocks().forEach((key) => {
-                if (typeof key === 'string' && key.startsWith('card:')) protectedCardIds.add(key.slice(5));
-            });
-        }
+        collabClient?.getHeldLocks?.().forEach((k) => { if (typeof k === 'string' && k.startsWith('card:')) protectedCardIds.add(k.slice(5)); });
         if (activeLockItemKey.startsWith('card:')) protectedCardIds.add(activeLockItemKey.slice(5));
         localDiff.forEach((op) => {
-            if (op.type === 'upsert-item' && op.item && op.item.cardId) protectedCardIds.add(op.item.cardId);
+            if (op.type === 'upsert-item' && op.item?.cardId) protectedCardIds.add(op.item.cardId);
             if (op.type === 'delete-items') (op.cardIds || []).forEach((id) => protectedCardIds.add(id));
         });
-        const localMetaChanged = localDiff.some((op) => op.type === 'update-meta');
-        const localRundownChanged = localDiff.some((op) => op.type === 'update-rundown');
+        const localMetaChanged = localDiff.some((op) => op.type === 'update-meta'), localRundownChanged = localDiff.some((op) => op.type === 'update-rundown');
 
         isRestoringState = true;
         try {
             if (!localMetaChanged && !isMetaFocused()) {
-                if (projectInput && projectInput.value !== (project.name || '')) projectInput.value = project.name || '';
-                const aspect = project.aspectRatio || '16/9';
-                if (aspectRatioSelect && aspectRatioSelect.value !== aspect) {
-                    aspectRatioSelect.value = aspect;
-                    document.documentElement.style.setProperty('--shot-aspect', aspect);
-                }
+                if (projectInput && projectInput.value !== (remoteProject.name || '')) projectInput.value = remoteProject.name || '';
+                const aspect = remoteProject.aspectRatio || '16/9';
+                if (aspectRatioSelect && aspectRatioSelect.value !== aspect) { aspectRatioSelect.value = aspect; document.documentElement.style.setProperty('--shot-aspect', aspect); }
             }
-            reconcileRemoteStoryboard(project, protectedCardIds);
-            if (!localRundownChanged && getActiveHistoryView() !== 'rundown') {
-                currentRundown = project.rundown || { version: 1, days: [] };
-                try { rundownController.acceptSavedRundown(currentRundown); } catch { /* ignore */ }
-            }
-            if (payload.version !== undefined) currentProjectVersion = payload.version;
-            currentProject = { ...(currentProject || {}), ...project };
-            updateBaselineFromRemote(project);
-        } finally {
-            isRestoringState = false;
-        }
+            reconcileRemoteStoryboard(remoteProject, protectedCardIds);
+            if (Number.isInteger(payload.version)) currentProjectVersion = payload.version;
+            else if (Number.isInteger(remoteProject.version)) currentProjectVersion = remoteProject.version;
+            currentProject = { ...(currentProject || {}), ...remoteProject };
+
+            const isRundownOpen = Boolean(rundownView && !rundownView.classList.contains('hidden'));
+            const rundownChanged = Array.isArray(payload.ops) ? payload.ops.some((op) => op?.type === 'update-rundown') : Boolean(remoteProject.rundown);
+            if (!localRundownChanged && !rundownLockHeld && rundownChanged) {
+                currentRundown = remoteProject.rundown || { version: 1, days: [] };
+                if (isRundownOpen) rundownController.applyRundownState(currentRundown, currentProject);
+                else { try { rundownController.acceptSavedRundown(currentRundown); } catch {} }
+            } else if (isRundownOpen) rundownController.refreshProject(currentProject);
+            updateBaselineFromRemote(remoteProject);
+        } finally { isRestoringState = false; }
+
         updateShotNumbers();
         scheduleSyncSceneHeaderInputByViewport();
-        // 合并远端改动完成后同步历史基线（syncRemoteBase 不触碰 DOM，不会打断当前输入焦点）。
-        if (localDiff.length === 0 && !pendingHistoryInputMeta) {
-            projectHistory.syncRemoteBase(buildHistorySnapshot());
-        }
+        if (localDiff.length === 0 && !pendingHistoryInputMeta) projectHistory.syncRemoteBase(buildHistorySnapshot());
         applyEditorAccess();
         renderCollabStatusBanner();
     }
 
     async function openProject(projectId, options = {}) {
-        const {
-            syncHistory = true,
-            replaceHistory = false,
-            flushSave = true
-        } = options;
-
+        const { syncHistory = true, replaceHistory = false, flushSave = true } = options;
         const normalizedProjectId = normalizeProjectId(projectId);
-        if (!normalizedProjectId) {
-            throw new Error('Invalid project id');
-        }
-
-        if (flushSave && !await prepareToLeaveCurrentProject()) {
-            switchToEditor({ syncHistory: true, replaceHistory: true });
-            return false;
-        }
-        // 断开旧项目的实时通道与单卡锁
+        if (!normalizedProjectId) throw new Error('Invalid project id');
+        if (flushSave && !await prepareToLeaveCurrentProject()) { switchToEditor({ syncHistory: true, replaceHistory: true }); return false; }
         teardownCollab();
         await releaseProjectPresence();
         const project = await apiRequest(`/api/projects/${normalizedProjectId}`);
-        editLeaseToken = '';
         saveConflictActive = false;
         applyProjectToEditor(project);
-        // 记录归一化后的基线快照，并同步初始单卡锁
         lastSyncedSnapshot = cloneSnapshot(project);
         currentProjectItemLocks = Array.isArray(project.itemLocks) ? project.itemLocks : [];
         rebuildRemoteItemLocks();
         switchToEditor({ syncHistory, replaceHistory });
         await startProjectPresence();
-        // 非匿名分享：建立 SSE 实时通道（不再抢整本编辑锁）
         ensureCollabClient().connect(project.id);
         applyEditorAccess();
         if (!isMobileView) {
-            if (currentCapabilities.canEdit) {
-                setSaveStatusState(hasUnsavedChanges ? 'unsaved' : 'saved');
-            }
+            if (currentCapabilities.canEdit) setSaveStatusState(hasUnsavedChanges ? 'unsaved' : 'saved');
             renderCollabStatusBanner();
         }
         return true;
@@ -6603,173 +3128,199 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     if (typeof Sortable !== 'undefined') {
         storyboardSortable = new Sortable(storyboardGrid, {
-            animation: 250,
-            draggable: '.shot-card, .scene-divider',
-            handle: '.drag-handle, .scene-divider-drag-zone',
-            chosenClass: 'sortable-chosen',
-            ghostClass: 'sortable-ghost',
-            dragClass: 'sortable-drag',
-            onStart: function (evt) {
-                clearTextSelection();
-                claimOrderLock();
-                if (hoveredShotUnitId) {
-                    setShotGroupHoverState(hoveredShotUnitId, false);
-                }
-                storyboardGrid.classList.add('is-sorting');
-                document.body.classList.add('is-sorting');
-                if (evt.item && evt.item.classList.contains('scene-divider')) {
-                    startSceneDragContext(evt.item);
-                }
+            animation: 250, draggable: '.shot-card, .scene-divider', handle: '.drag-handle, .scene-divider-drag-zone',
+            chosenClass: 'sortable-chosen', ghostClass: 'sortable-ghost', dragClass: 'sortable-drag',
+            onStart(evt) {
+                clearTextSelection(); claimOrderLock();
+                if (hoveredShotUnitId) setShotGroupHoverState(hoveredShotUnitId, false);
+                storyboardGrid.classList.add('is-sorting'); document.body.classList.add('is-sorting');
+                if (evt.item?.classList.contains('scene-divider')) startSceneDragContext(evt.item);
             },
-            onEnd: function (evt) {
-                storyboardGrid.classList.remove('is-sorting');
-                document.body.classList.remove('is-sorting');
+            onEnd(evt) {
+                storyboardGrid.classList.remove('is-sorting'); document.body.classList.remove('is-sorting');
                 clearTextSelection();
-
-                if (draggingSceneContext && evt.item === draggingSceneContext.divider) {
-                    moveSceneCardsAfterDraggedDivider();
-                }
-
-                updateShotNumbers();
-                commitEditorChange('调整排序');
-                releaseOrderLock();
-
-                if (evt.item) {
-                    evt.item.classList.add('drag-settled');
-                    setTimeout(() => evt.item.classList.remove('drag-settled'), 320);
-                }
+                if (draggingSceneContext && evt.item === draggingSceneContext.divider) moveSceneCardsAfterDraggedDivider();
+                updateShotNumbers(); commitEditorChange('调整排序'); releaseOrderLock();
+                if (evt.item) { evt.item.classList.add('drag-settled'); setTimeout(() => evt.item.classList.remove('drag-settled'), 320); }
                 clearSceneDragContext();
             }
         });
     }
 
     function resolveShotSelectValue(savedValue, legacyCameraText, allowedValues) {
-        const normalizedSavedValue = typeof savedValue === 'string' ? savedValue.trim() : '';
-        if (allowedValues.includes(normalizedSavedValue)) {
-            return normalizedSavedValue;
-        }
-
-        const normalizedLegacyText = typeof legacyCameraText === 'string' ? legacyCameraText.trim() : '';
-        if (!normalizedLegacyText) {
-            return '';
-        }
-
-        return [...allowedValues]
-            .sort((left, right) => right.length - left.length)
-            .find((value) => normalizedLegacyText.includes(value)) || '';
+        const saved = typeof savedValue === 'string' ? savedValue.trim() : '';
+        if (allowedValues.includes(saved)) return saved;
+        const legacy = typeof legacyCameraText === 'string' ? legacyCameraText.trim() : '';
+        return legacy ? ([...allowedValues].sort((a, b) => b.length - a.length).find((v) => legacy.includes(v)) || '') : '';
     }
+
+    const cardEditorKeyMap = new WeakMap();
+    const getCardEditorKey = (card) => cardEditorKeyMap.get(card) || 0;
+    const getCardImageContext = (card) => ({
+        card,
+        container: card.querySelector('.shot-image-container'),
+        fileInput: card.querySelector('.image-upload'),
+        preview: card.querySelector('.shot-image-preview'),
+        placeholder: card.querySelector('.image-placeholder')
+    });
+    const syncShotTimeInputSizerForCard = (card) => {
+        const input = card?.querySelector('.shot-time-input'), sizer = card?.querySelector('.shot-time-input-sizer');
+        if (input && sizer) sizer.dataset.value = input.value || input.placeholder || ' ';
+    };
+
+    let sharedSceneColorOptions = null;
+    function getSharedSceneColorOptions() {
+        if (sharedSceneColorOptions) return sharedSceneColorOptions;
+        sharedSceneColorOptions = PRESET_SCENE_COLOR_ROWS.flatMap((row, r) => row.map((hex, c) => {
+            const btn = el('button', 'scene-color-option', '', { type: 'button', 'aria-label': `选择第${r + 1}行第${c + 1}列颜色` });
+            btn.dataset.color = hex;
+            btn.style.backgroundColor = hex;
+            return btn;
+        }));
+        return sharedSceneColorOptions;
+    }
+
+    function toggleCardColorPalette(card) {
+        const palette = card?.querySelector('.scene-color-palette'), wrapper = card?.querySelector('.color-picker-wrapper');
+        if (!palette || !wrapper) return;
+        const willOpen = !palette.classList.contains('show');
+        closeAllColorPalettes();
+        if (!willOpen) return;
+        const activeColor = normalizeSceneHeaderColor(wrapper.dataset.color || DEFAULT_SCENE_HEADER_COLOR);
+        const options = getSharedSceneColorOptions();
+        options.forEach((opt) => { opt.disabled = editorReadOnly; opt.classList.toggle('active', opt.dataset.color === activeColor); });
+        palette.append(...options);
+        palette.classList.add('show');
+    }
+
+    const GRID_CHANGE_COMMIT_LABELS = [['.vfx-checkbox input[type="checkbox"]', '切换 VFX'], ['.shot-size-select', '更改景别'], ['.camera-movement-select', '更改运镜']];
+    storyboardGrid.addEventListener('dragstart', (e) => { if (e.target.closest?.('.shot-image-container')) e.preventDefault(); });
+    storyboardGrid.addEventListener('mouseover', (e) => {
+        const container = e.target.closest?.('.shot-image-container'), card = container?.closest('.shot-card');
+        if (container && card && !container.contains(e.relatedTarget)) hoveredImageUploadContext = getCardImageContext(card);
+    });
+    storyboardGrid.addEventListener('mouseout', (e) => {
+        const container = e.target.closest?.('.shot-image-container');
+        if (container && !container.contains(e.relatedTarget) && hoveredImageUploadContext?.container === container) hoveredImageUploadContext = null;
+    });
+    storyboardGrid.addEventListener('click', (event) => {
+        const target = event.target;
+        if (!(target instanceof Element) || target.closest('button:disabled')) return;
+        const card = target.closest('.shot-card');
+        if (!card) return;
+        if (target.closest('.delete-shot-btn')) {
+            if (!shouldConfirmShotDeletion([card]) || window.confirm('确认删除这个镜头？')) deleteShotCards([card]);
+            return;
+        }
+        if (target.closest('.replace-image-btn')) { event.stopPropagation(); getCardImageContext(card).fileInput?.click(); return; }
+        if (target.closest('.delete-image-btn')) { event.stopPropagation(); clearImageFromCard(getCardImageContext(card)); return; }
+        if (target.closest('.image-upload')) return;
+        if (target.closest('.shot-image-container')) {
+            if (editorReadOnly) {
+                const { preview } = getCardImageContext(card);
+                if (preview && preview.style.display !== 'none' && preview.src) {
+                    const items = collectEditorLightboxItems();
+                    openShotLightbox(items, Math.max(items.findIndex((item) => item.card === card), 0));
+                }
+            } else getCardImageContext(card).fileInput?.click();
+            return;
+        }
+        const colorOption = target.closest('.scene-color-option');
+        if (colorOption) {
+            event.stopPropagation();
+            applySceneHeaderColorToCard(card, colorOption.dataset.color);
+            syncShotGroupSceneColor(card, colorOption.dataset.color);
+            commitEditorChange('更改场景颜色');
+            return closeAllColorPalettes();
+        }
+        if (target.closest('.scene-color-palette')) return event.stopPropagation();
+        if (target.closest('.scene-color-trigger') || target.classList.contains('color-picker-wrapper')) {
+            event.stopPropagation();
+            addDropdownMenu.classList.remove('show');
+            return toggleCardColorPalette(card);
+        }
+        const stepBtn = target.closest('.shot-time-decrement, .shot-time-increment'), shotTimeInput = stepBtn && card.querySelector('.shot-time-input');
+        if (shotTimeInput) {
+            shotTimeInput.value = stepShotDurationValue(shotTimeInput.value, stepBtn.classList.contains('shot-time-decrement') ? -0.1 : 0.1);
+            shotTimeInput.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+    });
+    storyboardGrid.addEventListener('change', (event) => {
+        const target = event.target, card = target instanceof Element ? target.closest('.shot-card') : null;
+        if (!card) return;
+        if (target.matches('.image-upload')) { const file = target.files?.[0]; if (file) applyImageToCard(file, getCardImageContext(card)); return; }
+        if (target.matches('.shot-camera-move input[type="radio"]')) {
+            syncShotCardDisplayState(card);
+            syncShotGroupCameraMove(card);
+            return commitEditorChange('更改拍摄设备');
+        }
+        const matched = GRID_CHANGE_COMMIT_LABELS.find(([sel]) => target.matches(sel));
+        if (matched) { syncShotCardDisplayState(card); commitEditorChange(matched[1]); }
+    });
+    storyboardGrid.addEventListener('input', (event) => {
+        const target = event.target, card = target instanceof Element ? target.closest('.shot-card') : null;
+        if (!card) return;
+        if (target.matches('.shot-time-input')) {
+            delete card.dataset.legacyTimeRange;
+            target.placeholder = '时长';
+            target.removeAttribute('title');
+            const sanitized = sanitizeShotDurationInput(target.value);
+            if (target.value !== sanitized) target.value = sanitized;
+            syncShotTimeInputSizerForCard(card);
+            updateTotalDuration();
+            syncShotCardDisplayState(card);
+            return commitEditorChange('修改镜头时长', { mergeKey: `shot-time:${getCardEditorKey(card)}`, immediate: false });
+        }
+        const field = target.closest('.auto-resize-textarea');
+        if (!field) return;
+        const isAction = field.classList.contains('text-action');
+        cleanupEditableFieldMarkup(field);
+        autoResizeTextarea(field);
+        hideTextColorPalette();
+        syncShotCardDisplayState(card);
+        commitEditorChange(isAction ? '编辑镜头内容' : '编辑备注', { mergeKey: `shot-text:${getCardEditorKey(card)}:${isAction ? 'action' : 'dialogue'}`, immediate: false });
+    });
+    storyboardGrid.addEventListener('focusout', (event) => {
+        const target = event.target;
+        if (!(target instanceof Element)) return;
+        if (target.matches('.shot-time-input')) return sealHistoryInput();
+        const field = target.closest('.auto-resize-textarea');
+        if (!field) return;
+        cleanupEditableFieldMarkup(field);
+        autoResizeTextarea(field);
+        syncShotCardDisplayState(field.closest('.shot-card'));
+        sealHistoryInput();
+    });
+    storyboardGrid.addEventListener('mousedown', (e) => { if (e.target.closest?.('.auto-resize-textarea')) hideTextColorPalette(); });
+    storyboardGrid.addEventListener('mouseup', (e) => {
+        const field = e.target.closest?.('.auto-resize-textarea');
+        if (field) window.setTimeout(() => cacheActiveTextColorSelection(field, e.clientX, e.clientY), 0);
+    });
+    storyboardGrid.addEventListener('keyup', (e) => {
+        const field = e.target.closest?.('.auto-resize-textarea');
+        if (field) window.setTimeout(() => cacheActiveTextColorSelection(field), 0);
+    });
 
     function addShot(animate = true, shotData = null, options = {}) {
         const perfStartedAt = perfNow();
         const { beforeNode = null, historyLabel = '添加分镜' } = options;
-        const perfMeta = {
-            animate: Boolean(animate),
-            hasShotData: Boolean(shotData),
-            restoring: isRestoringState,
-            totalCards: 0
-        };
+        const perfMeta = { animate: Boolean(animate), hasShotData: Boolean(shotData), restoring: isRestoringState, totalCards: 0 };
         shotCount++;
-        const editorCardKey = ++editorCardKeySequence;
-        const clone = template.content.cloneNode(true);
-        const card = clone.querySelector('.shot-card');
-        card.dataset.shotUnitId = typeof shotData?.shotUnitId === 'string' && shotData.shotUnitId.trim()
-            ? shotData.shotUnitId.trim()
-            : createShotUnitId();
+        const clone = template.content.cloneNode(true), card = clone.querySelector('.shot-card');
+        cardEditorKeyMap.set(card, ++editorCardKeySequence);
+        card.dataset.shotUnitId = typeof shotData?.shotUnitId === 'string' && shotData.shotUnitId.trim() ? shotData.shotUnitId.trim() : createShotUnitId();
         card.dataset.cardId = normalizeCardId(shotData?.cardId) || createStableCardId('card-');
 
-        const radios = clone.querySelectorAll('input[type="radio"]');
         const uniqueId = `camera-move-${Date.now()}-${shotCount}`;
-        radios.forEach((radio) => {
-            radio.name = uniqueId;
-        });
-
-        const deleteBtn = clone.querySelector('.delete-shot-btn');
-        deleteBtn.addEventListener('click', () => {
-            if (shouldConfirmShotDeletion([card])) {
-                const confirmed = window.confirm('确认删除这个镜头？');
-                if (!confirmed) {
-                    return;
-                }
-            }
-            deleteShotCards([card]);
-        });
-
-        const imageContainer = clone.querySelector('.shot-image-container');
-        const fileInput = clone.querySelector('.image-upload');
+        clone.querySelectorAll('input[type="radio"]').forEach((radio) => { radio.name = uniqueId; });
         const preview = clone.querySelector('.shot-image-preview');
-        const placeholder = clone.querySelector('.image-placeholder');
-        const replaceImageBtn = clone.querySelector('.replace-image-btn');
-        const deleteImageBtn = clone.querySelector('.delete-image-btn');
-        const imageContext = { card, container: imageContainer, fileInput, preview, placeholder };
+        if (preview) preview.draggable = false;
 
-        const vfxCheckbox = clone.querySelector('.vfx-checkbox input[type="checkbox"]');
-        const shotTimeInput = clone.querySelector('.shot-time-input');
-        const shotTimeInputSizer = clone.querySelector('.shot-time-input-sizer');
-        const shotTimeDecrement = clone.querySelector('.shot-time-decrement');
-        const shotTimeIncrement = clone.querySelector('.shot-time-increment');
-        const actionField = clone.querySelector('.text-action');
-        const shotSizeSelect = clone.querySelector('.shot-size-select');
-        const cameraMovementSelect = clone.querySelector('.camera-movement-select');
-        const dialogueField = clone.querySelector('.text-dialogue');
-
-        preview.draggable = false;
-        imageContainer.addEventListener('dragstart', (e) => e.preventDefault());
-        preview.addEventListener('dragstart', (e) => e.preventDefault());
-
-        imageContainer.addEventListener('click', () => {
-            if (editorReadOnly) {
-                // 只读 / 手机查看模式：禁止弹出上传，改为打开全屏灯箱
-                if (preview.style.display !== 'none' && preview.src) {
-                    const items = collectEditorLightboxItems();
-                    const index = items.findIndex((item) => item.card === card);
-                    openShotLightbox(items, Math.max(index, 0));
-                }
-                return;
-            }
-            fileInput.click();
-        });
-
-        fileInput.addEventListener('click', (e) => e.stopPropagation());
-        imageContainer.addEventListener('mouseenter', () => {
-            hoveredImageUploadContext = imageContext;
-        });
-        imageContainer.addEventListener('mouseleave', () => {
-            if (hoveredImageUploadContext?.container === imageContainer) {
-                hoveredImageUploadContext = null;
-            }
-        });
-
-        replaceImageBtn.addEventListener('click', (e) => {
-            e.stopPropagation();
-            fileInput.click();
-        });
-        deleteImageBtn.addEventListener('click', (e) => {
-            e.stopPropagation();
-            clearImageFromCard(imageContext);
-        });
-
-        fileInput.addEventListener('change', (e) => {
-            const file = e.target.files[0];
-            if (file) {
-                applyImageToCard(file, imageContext);
-            }
-        });
-
-        const textFields = clone.querySelectorAll('.auto-resize-textarea');
-        textFields.forEach((field) => {
-            const isActionField = field.classList.contains('text-action');
-            const textLabel = isActionField ? '编辑镜头内容' : '编辑备注';
-            const textMergeKey = `shot-text:${editorCardKey}:${isActionField ? 'action' : 'dialogue'}`;
+        clone.querySelectorAll('.auto-resize-textarea').forEach((field) => {
+            const textLabel = field.classList.contains('text-action') ? '编辑镜头内容' : '编辑备注';
             field.addEventListener('paste', (event) => {
-                // Chrome keeps a contenteditable field focused after the pointer moves away.
-                // Let image pastes bubble to the hovered card's image handler instead of
-                // consuming them as empty plain text here.
-                if (!isMultiSelectMode
-                    && !editorReadOnly
-                    && getActiveHoveredImageUploadContext()
-                    && clipboardHasImage(event.clipboardData)) {
-                    return;
-                }
+                // Chrome keeps a contenteditable field focused after pointer leaves; let image paste bubble to hovered card.
+                if (!isMultiSelectMode && !editorReadOnly && getActiveHoveredImageUploadContext() && clipboardHasImage(event.clipboardData)) { return; }
                 const plainText = event.clipboardData?.getData('text/plain') || '';
                 event.preventDefault();
                 event.stopPropagation();
@@ -6779,342 +3330,57 @@ document.addEventListener('DOMContentLoaded', async () => {
                 autoResizeTextarea(field);
                 commitEditorChange(textLabel);
             });
-            field.addEventListener('input', () => {
-                cleanupEditableFieldMarkup(field);
-                autoResizeTextarea(field);
-                hideTextColorPalette();
-                syncShotCardDisplayState(card);
-                commitEditorChange(textLabel, { mergeKey: textMergeKey, immediate: false });
-            });
-            field.addEventListener('blur', () => {
-                cleanupEditableFieldMarkup(field);
-                autoResizeTextarea(field);
-                syncShotCardDisplayState(card);
-                sealHistoryInput();
-            });
-            field.addEventListener('mousedown', () => {
-                hideTextColorPalette();
-            });
-            field.addEventListener('mouseup', (event) => {
-                window.setTimeout(() => {
-                    cacheActiveTextColorSelection(field, event.clientX, event.clientY);
-                }, 0);
-            });
-            field.addEventListener('keyup', () => {
-                window.setTimeout(() => {
-                    cacheActiveTextColorSelection(field);
-                }, 0);
-            });
-            requestAnimationFrame(() => autoResizeTextarea(field));
         });
 
-        const colorWrapper = clone.querySelector('.color-picker-wrapper');
-        const colorTrigger = clone.querySelector('.scene-color-trigger');
-        const colorPalette = clone.querySelector('.scene-color-palette');
-        const defaultColor = DEFAULT_SCENE_HEADER_COLOR;
-
-        function setHeaderColor(newColor, shouldSave = true) {
-            if (!newColor) {
-                return;
-            }
-            applySceneHeaderColorToCard(card, newColor);
-            if (shouldSave) {
-                scheduleSaveState();
-            }
-        }
-
-        PRESET_SCENE_COLOR_ROWS.forEach((row, rowIndex) => {
-            row.forEach((hex, columnIndex) => {
-                const colorOption = document.createElement('button');
-                colorOption.type = 'button';
-                colorOption.className = 'scene-color-option';
-                colorOption.dataset.color = hex;
-                colorOption.style.backgroundColor = hex;
-                colorOption.setAttribute('aria-label', `选择第${rowIndex + 1}行第${columnIndex + 1}列颜色`);
-                colorPalette.appendChild(colorOption);
-            });
-        });
-
-        const toggleColorPalette = (event) => {
-            event.stopPropagation();
-            addDropdownMenu.classList.remove('show');
-            const willOpen = !colorPalette.classList.contains('show');
-            closeAllColorPalettes();
-            if (willOpen) {
-                colorPalette.classList.add('show');
-            }
-        };
-
-        colorWrapper.addEventListener('click', (event) => {
-            if (event.target !== colorWrapper) {
-                return;
-            }
-            if (event.target.closest('.scene-color-palette')) {
-                return;
-            }
-            toggleColorPalette(event);
-        });
-
-        colorTrigger.addEventListener('click', toggleColorPalette);
-
-        colorPalette.addEventListener('click', (event) => {
-            event.stopPropagation();
-            const option = event.target.closest('.scene-color-option');
-            if (!option) {
-                return;
-            }
-
-            setHeaderColor(option.dataset.color, false);
-            syncShotGroupSceneColor(card, option.dataset.color);
-            commitEditorChange('更改场景颜色');
-            colorPalette.classList.remove('show');
-        });
-
-        if (vfxCheckbox) {
-            vfxCheckbox.addEventListener('change', () => {
-                syncShotCardDisplayState(card);
-                commitEditorChange('切换 VFX');
-            });
-        }
-        const syncShotTimeInputSizer = () => {
-            if (!shotTimeInput || !shotTimeInputSizer) {
-                return;
-            }
-            shotTimeInputSizer.dataset.value = shotTimeInput.value || shotTimeInput.placeholder || ' ';
-        };
-        const shotTimeMergeKey = `shot-time:${editorCardKey}`;
-        if (shotTimeInput) {
-            shotTimeInput.addEventListener('input', () => {
-                delete card.dataset.legacyTimeRange;
-                shotTimeInput.placeholder = '时长';
-                shotTimeInput.removeAttribute('title');
-                const sanitizedValue = sanitizeShotDurationInput(shotTimeInput.value);
-                if (shotTimeInput.value !== sanitizedValue) {
-                    shotTimeInput.value = sanitizedValue;
-                }
-                syncShotTimeInputSizer();
-                updateTotalDuration();
-                syncShotCardDisplayState(card);
-                commitEditorChange('修改镜头时长', { mergeKey: shotTimeMergeKey, immediate: false });
-            });
-            shotTimeInput.addEventListener('blur', () => {
-                sealHistoryInput();
-            });
-        }
-        const stepShotDuration = (step) => {
-            if (!shotTimeInput) {
-                return;
-            }
-            shotTimeInput.value = stepShotDurationValue(shotTimeInput.value, step);
-            shotTimeInput.dispatchEvent(new Event('input', { bubbles: true }));
-        };
-        if (shotTimeDecrement) {
-            shotTimeDecrement.addEventListener('click', () => stepShotDuration(-0.1));
-        }
-        if (shotTimeIncrement) {
-            shotTimeIncrement.addEventListener('click', () => stepShotDuration(0.1));
-        }
-        if (shotSizeSelect) {
-            shotSizeSelect.addEventListener('change', () => {
-                syncShotCardDisplayState(card);
-                commitEditorChange('更改景别');
-            });
-        }
-        if (cameraMovementSelect) {
-            cameraMovementSelect.addEventListener('change', () => {
-                syncShotCardDisplayState(card);
-                commitEditorChange('更改运镜');
-            });
-        }
-        radios.forEach((radio) => radio.addEventListener('change', () => {
-            syncShotCardDisplayState(card);
-            syncShotGroupCameraMove(card);
-            commitEditorChange('更改拍摄设备');
-        }));
-
-        if (shotData && typeof shotData === 'object') {
-            if (typeof shotData.headerColor === 'string' && shotData.headerColor) {
-                setHeaderColor(shotData.headerColor, false);
-            } else {
-                setHeaderColor(defaultColor, false);
-            }
-
-            if (vfxCheckbox) {
-                vfxCheckbox.checked = Boolean(shotData.vfx);
-            }
-            if (shotTimeInput) {
-                const savedTimeRange = typeof shotData.timeRange === 'string' ? shotData.timeRange.trim() : '';
-                const normalizedDuration = normalizeSavedShotDuration(savedTimeRange);
-                shotTimeInput.value = normalizedDuration;
-                if (savedTimeRange && !normalizedDuration) {
-                    card.dataset.legacyTimeRange = savedTimeRange;
-                    shotTimeInput.placeholder = '需重填';
-                    shotTimeInput.title = `旧格式时长“${savedTimeRange}”未计入总时长，请按秒数重填。`;
-                } else {
-                    delete card.dataset.legacyTimeRange;
-                    shotTimeInput.placeholder = '时长';
-                    shotTimeInput.removeAttribute('title');
-                }
-            }
-
-            if (typeof shotData.move === 'string') {
-                const targetRadio = Array.from(radios).find((radio) => radio.value === shotData.move);
-                if (targetRadio) {
-                    targetRadio.checked = true;
-                }
-            }
-
-            const legacyCamera = typeof shotData.camera === 'string' ? shotData.camera : '';
-            const legacyCameraHtml = typeof shotData.cameraHtml === 'string' ? shotData.cameraHtml : '';
-            card.dataset.legacyCamera = legacyCamera;
-            card.dataset.legacyCameraHtml = legacyCameraHtml;
-            if (shotSizeSelect) {
-                shotSizeSelect.value = resolveShotSelectValue(
-                    shotData.shotSize,
-                    legacyCamera,
-                    SHOT_SIZE_OPTIONS
-                );
-            }
-            if (cameraMovementSelect) {
-                cameraMovementSelect.value = resolveShotSelectValue(
-                    shotData.cameraMovement,
-                    legacyCamera,
-                    CAMERA_MOVEMENT_OPTIONS
-                );
-            }
-
-            setEditableFieldContent(
-                actionField,
-                typeof shotData.actionHtml === 'string' ? shotData.actionHtml : '',
-                typeof shotData.action === 'string' ? shotData.action : ''
-            );
-            setEditableFieldContent(
-                dialogueField,
-                typeof shotData.dialogueHtml === 'string' ? shotData.dialogueHtml : '',
-                typeof shotData.dialogue === 'string' ? shotData.dialogue : ''
-            );
-
-            if (shotData.hasImage && typeof shotData.imageSrc === 'string' && shotData.imageSrc) {
-                if (typeof shotData.imageId === 'string' && shotData.imageId) {
-                    card.dataset.imageId = shotData.imageId;
-                }
-                preview.src = shotData.imageSrc;
-                preview.style.display = 'block';
-                placeholder.style.display = 'none';
-                imageContainer.classList.add('has-image');
-            } else {
-                delete card.dataset.imageId;
-                preview.src = '';
-                preview.style.display = 'none';
-                placeholder.style.display = 'flex';
-                imageContainer.classList.remove('has-image');
-            }
-        } else {
-            setHeaderColor(defaultColor, false);
-            if (shotTimeInput) {
-                shotTimeInput.value = '';
-                shotTimeInput.placeholder = '时长';
-                shotTimeInput.removeAttribute('title');
-            }
-            delete card.dataset.legacyTimeRange;
-            delete card.dataset.legacyCamera;
-            delete card.dataset.legacyCameraHtml;
-            if (shotSizeSelect) {
-                shotSizeSelect.value = '';
-            }
-            if (cameraMovementSelect) {
-                cameraMovementSelect.value = '';
-            }
-            setEditableFieldContent(actionField, '', '');
-            setEditableFieldContent(dialogueField, '', '');
-        }
-
-        syncShotTimeInputSizer();
-        syncShotCardDisplayState(card);
-
-        if (beforeNode && beforeNode.parentElement === storyboardGrid) {
-            storyboardGrid.insertBefore(clone, beforeNode);
-        } else {
-            appendStoryboardItem(clone);
-        }
+        hydrateShotCard(card, shotData);
+        if (beforeNode && beforeNode.parentElement === storyboardGrid) storyboardGrid.insertBefore(clone, beforeNode);
+        else appendStoryboardItem(clone);
 
         if (animate) {
-            card.style.opacity = '0';
-            card.style.transform = 'translateY(20px)';
-            card.style.transition = 'all 0.4s cubic-bezier(0.16, 1, 0.3, 1)';
+            Object.assign(card.style, { opacity: '0', transform: 'translateY(20px)', transition: 'all 0.4s cubic-bezier(0.16, 1, 0.3, 1)' });
             void card.offsetWidth;
             card.style.opacity = '1';
             card.style.transform = 'translateY(0)';
+            let cleaned = false;
+            const cleanupTransition = () => {
+                if (cleaned) return;
+                cleaned = true;
+                card.removeEventListener('transitionend', onTransitionEnd);
+                card.style.opacity = '';
+                card.style.transform = '';
+                card.style.transition = '';
+            };
+            const onTransitionEnd = (event) => { if (event.target === card) cleanupTransition(); };
+            card.addEventListener('transitionend', onTransitionEnd);
+            window.setTimeout(cleanupTransition, 420);
         }
 
-        if (!isRestoringState) {
-            updateShotNumbers();
-            commitEditorChange(historyLabel);
-        }
-        if (perfState.enabled) {
-            perfMeta.totalCards = storyboardGrid.querySelectorAll('.shot-card').length;
-        }
+        if (!isRestoringState) { updateShotNumbers(); commitEditorChange(historyLabel); }
+        if (perfState.enabled) perfMeta.totalCards = storyboardGrid.querySelectorAll('.shot-card').length;
         perfRecord('addShot', perfNow() - perfStartedAt, perfMeta);
         return card;
     }
 
     document.addEventListener('paste', (e) => {
-        if (isMultiSelectMode || editorReadOnly) {
-            return;
-        }
+        if (isMultiSelectMode || editorReadOnly) return;
         const imageContext = getActiveHoveredImageUploadContext();
-        if (!imageContext) {
-            return;
-        }
-
-        const items = e.clipboardData?.items;
-        if (!items) {
-            return;
-        }
-
-        const imageItem = Array.from(items).find((item) => item.type.startsWith('image/'));
-        if (!imageItem) {
-            return;
-        }
-
-        const file = imageItem.getAsFile();
-        if (!file) {
-            return;
-        }
-
+        const items = imageContext ? e.clipboardData?.items : null;
+        const file = items ? Array.from(items).find((item) => item.type.startsWith('image/'))?.getAsFile() : null;
+        if (!file) return;
         e.preventDefault();
         applyImageToCard(file, imageContext);
     });
 
     updateMultiSelectToggleButton();
-    multiSelectPanel.addEventListener('click', (event) => {
-        event.stopPropagation();
-    });
-    multiSelectGroupBtn.addEventListener('click', (event) => {
-        event.stopPropagation();
-        groupSelectedShots();
-    });
-    multiSelectUngroupBtn.addEventListener('click', (event) => {
-        event.stopPropagation();
-        ungroupSelectedShots();
-    });
-    multiSelectDeleteBtn.addEventListener('click', (event) => {
-        event.stopPropagation();
-        deleteSelectedShotsWithConfirm();
-    });
-    if (multiSelectToggleBtn) {
-        multiSelectToggleBtn.addEventListener('click', () => {
-            setMultiSelectMode(!isMultiSelectMode);
-        });
-    }
+    multiSelectPanel.addEventListener('click', (e) => e.stopPropagation());
+    multiSelectGroupBtn.addEventListener('click', (e) => { e.stopPropagation(); groupSelectedShots(); });
+    multiSelectUngroupBtn.addEventListener('click', (e) => { e.stopPropagation(); ungroupSelectedShots(); });
+    multiSelectDeleteBtn.addEventListener('click', (e) => { e.stopPropagation(); deleteSelectedShotsWithConfirm(); });
+    multiSelectToggleBtn?.addEventListener('click', () => setMultiSelectMode(!isMultiSelectMode));
     storyboardGrid.addEventListener('click', (event) => {
-        if (!isMultiSelectMode) {
-            return;
-        }
+        if (!isMultiSelectMode) return;
         const card = event.target.closest('.shot-card');
-        if (!card || !storyboardGrid.contains(card)) {
-            return;
-        }
+        if (!card || !storyboardGrid.contains(card)) return;
         event.preventDefault();
         event.stopPropagation();
         toggleShotCardSelection(card, event.clientX, event.clientY);
@@ -7133,497 +3399,201 @@ document.addEventListener('DOMContentLoaded', async () => {
     document.addEventListener('pointerdown', (event) => {
         if (editorReadOnly || isShareMode) return;
         const target = event.target;
-        if (!(target instanceof Element)) return;
-        if (target.closest('.card-remote-lock-badge')) return;
-        const inMeta = target === projectInput || target === aspectRatioSelect
-            || Boolean(target.closest('#aspect-ratio-select'));
-        if (getActiveHistoryView() === 'editor' && activeLockItemKey.startsWith('card:')) {
-            const inTextColorPalette = Boolean(target.closest('.text-color-floating-palette'));
-            if (!inTextColorPalette) {
-                const lockedCardId = normalizeCardId(activeLockItemKey.slice(5));
-                const lockedCard = lockedCardId
-                    ? getStoryboardContentNodes().find((el) => normalizeCardId(el.dataset.cardId) === lockedCardId)
-                    : null;
-                if (!lockedCard || !lockedCard.contains(target)) {
-                    scheduleReleaseCard(activeLockItemKey);
-                }
-            }
+        if (!(target instanceof Element) || target.closest('.card-remote-lock-badge')) return;
+        const inMeta = target === projectInput || target === aspectRatioSelect || Boolean(target.closest('#aspect-ratio-select'));
+        if (getActiveHistoryView() === 'editor' && activeLockItemKey.startsWith('card:') && !target.closest('.text-color-floating-palette')) {
+            const lockedCardId = normalizeCardId(activeLockItemKey.slice(5));
+            const lockedCard = lockedCardId ? getStoryboardContentNodes().find((el) => normalizeCardId(el.dataset.cardId) === lockedCardId) : null;
+            if (!lockedCard || !lockedCard.contains(target)) scheduleReleaseCard(activeLockItemKey);
         }
-        if (!inMeta) {
-            scheduleReleaseMeta();
-        }
+        if (!inMeta) scheduleReleaseMeta();
     }, true);
-    function resolveHistoryShortcut(event) {
-        if (event.isComposing || event.keyCode === 229 || event.altKey) {
-            return null;
-        }
-        const primaryModifier = IS_APPLE_PLATFORM
-            ? event.metaKey && !event.ctrlKey
-            : event.ctrlKey && !event.metaKey;
-        if (!primaryModifier) {
-            return null;
-        }
-        const key = String(event.key || '').toLowerCase();
-        if (key === 'z') {
-            return event.shiftKey ? 'redo' : 'undo';
-        }
-        if (!IS_APPLE_PLATFORM && !event.shiftKey && key === 'y') {
-            return 'redo';
-        }
-        return null;
-    }
 
+    function resolveHistoryShortcut(event) {
+        if (event.isComposing || event.keyCode === 229 || event.altKey) return null;
+        const primary = IS_APPLE_PLATFORM ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+        if (!primary) return null;
+        const key = String(event.key || '').toLowerCase();
+        if (key === 'z') return event.shiftKey ? 'redo' : 'undo';
+        return (!IS_APPLE_PLATFORM && !event.shiftKey && key === 'y') ? 'redo' : null;
+    }
     function isModalElementVisible(element) {
-        if (!(element instanceof Element) || !element.isConnected) {
-            return false;
-        }
-        if (element.closest('[hidden], .hidden, [aria-hidden="true"]')) {
-            return false;
-        }
-        let node = element;
-        while (node && node !== document.documentElement) {
+        if (!(element instanceof Element) || !element.isConnected || element.closest('[hidden], .hidden, [aria-hidden="true"]')) return false;
+        for (let node = element; node && node !== document.documentElement; node = node.parentElement) {
             const style = window.getComputedStyle(node);
-            if (style.display === 'none' || style.visibility === 'hidden') {
-                return false;
-            }
-            node = node.parentElement;
+            if (style.display === 'none' || style.visibility === 'hidden') return false;
         }
         return true;
     }
-
     function hasOpenModalDialog() {
-        if (shotLightbox.classList.contains('is-open')) {
-            return true;
-        }
-        const modalElements = document.querySelectorAll(
-            '.app-dialog-backdrop, .takeover-alert-backdrop, [role="dialog"][aria-modal="true"], [role="alertdialog"][aria-modal="true"]'
-        );
-        return Array.from(modalElements).some(isModalElementVisible);
+        return shotLightbox.classList.contains('is-open') || Array.from(document.querySelectorAll('.app-dialog-backdrop, .takeover-alert-backdrop, [role="dialog"][aria-modal="true"], [role="alertdialog"][aria-modal="true"]')).some(isModalElementVisible);
     }
-
     function shouldIgnoreHistoryShortcut(event) {
         const activeView = getActiveHistoryView();
-        if (activeView !== 'editor' && activeView !== 'rundown') {
-            return true;
-        }
-        if (editorReadOnly || saveConflictActive || !currentProjectId) {
-            return true;
-        }
-        if (hasOpenModalDialog()) {
-            return true;
-        }
+        if ((activeView !== 'editor' && activeView !== 'rundown') || editorReadOnly || saveConflictActive || !currentProjectId || hasOpenModalDialog()) return true;
         const target = event.target instanceof Element ? event.target : null;
-        if (!target) {
-            return false;
-        }
-        if (target.closest('#rundown-search, #project-search, .app-dialog')) {
-            return true;
-        }
-        if (isEditableElement(target) && !target.closest('#editor-view, #rundown-view')) {
-            return true;
-        }
-        return false;
+        if (!target) return false;
+        if (target.closest('#rundown-search, #project-search, .app-dialog')) return true;
+        return isEditableElement(target) && !target.closest('#editor-view, #rundown-view');
     }
-
     undoBtn?.addEventListener('click', () => performUndo());
     redoBtn?.addEventListener('click', () => performRedo());
-
     document.addEventListener('keydown', (event) => {
         const historyAction = resolveHistoryShortcut(event);
-        if (historyAction && !shouldIgnoreHistoryShortcut(event)) {
-            event.preventDefault();
-            if (historyAction === 'undo') {
-                performUndo();
-            } else {
-                performRedo();
-            }
-            return;
-        }
-
+        if (historyAction && !shouldIgnoreHistoryShortcut(event)) { event.preventDefault(); return historyAction === 'undo' ? performUndo() : performRedo(); }
         if (shotLightbox.classList.contains('is-open')) {
-            if (event.key === 'Escape') {
-                event.preventDefault();
-                closeShotLightbox();
-                return;
-            }
-            if (event.key === 'ArrowLeft') {
-                event.preventDefault();
-                stepShotLightbox(-1);
-                return;
-            }
-            if (event.key === 'ArrowRight') {
-                event.preventDefault();
-                stepShotLightbox(1);
-                return;
-            }
+            if (event.key === 'Escape') { event.preventDefault(); return closeShotLightbox(); }
+            if (event.key === 'ArrowLeft') { event.preventDefault(); return stepShotLightbox(-1); }
+            if (event.key === 'ArrowRight') { event.preventDefault(); return stepShotLightbox(1); }
         }
-        if (event.key === 'Escape' && !sceneSheetBackdrop.hidden) {
-            event.preventDefault();
-            closeMobileSceneSheet();
-            return;
-        }
-        if (event.key === 'Escape'
-            && homeHeader?.classList.contains('is-mobile-search-open')) {
-            event.preventDefault();
-            setMobileHomeSearchOpen(false);
-            return;
-        }
-
+        if (event.key === 'Escape' && !sceneSheetBackdrop.hidden) { event.preventDefault(); return closeMobileSceneSheet(); }
+        if (event.key === 'Escape' && homeHeader?.classList.contains('is-mobile-search-open')) { event.preventDefault(); return setMobileHomeSearchOpen(false); }
         if (isCopyShortcut(event) && getActiveHoveredImageUploadContext()) {
-            if (hasActiveEditableSelection()) {
-                return;
-            }
-
+            if (hasActiveEditableSelection()) return;
             const hoveredImageSrc = getHoveredImageSrc();
             if (hoveredImageSrc) {
                 event.preventDefault();
-                copyImageSrcToClipboard(hoveredImageSrc).then((copied) => {
-                    if (!copied) {
-                        alert('复制图片失败，请检查浏览器剪贴板权限。');
-                        return;
-                    }
-                    showClipboardToast('已复制到剪切板');
-                }).catch((error) => {
-                    console.error('Copy image failed:', error);
-                    alert('复制图片失败，请检查浏览器剪贴板权限。');
-                });
-                return;
+                return copyImageSrcToClipboard(hoveredImageSrc)
+                    .then((copied) => (copied ? showClipboardToast('已复制到剪切板') : alert('复制图片失败，请检查浏览器剪贴板权限。')))
+                    .catch((error) => { console.error('Copy image failed:', error); alert('复制图片失败，请检查浏览器剪贴板权限。'); });
             }
         }
-
-        if (event.key === 'Escape' && isMultiSelectMode) {
-            clearSelectedShotCards();
-            return;
-        }
-        if (event.key === 'Escape') {
-            hideTextColorPalette();
-        }
+        if (event.key === 'Escape' && isMultiSelectMode) return clearSelectedShotCards();
+        if (event.key === 'Escape') hideTextColorPalette();
     });
-
     addShotBtn.addEventListener('click', () => addShot(true));
-
     addDropdownToggle.addEventListener('click', (e) => {
-        e.stopPropagation();
-        closeAllColorPalettes();
-        exportDropdownMenu.classList.remove('show');
-        exportDropdownToggle.setAttribute('aria-expanded', 'false');
+        e.stopPropagation(); closeAllColorPalettes();
+        exportDropdownMenu.classList.remove('show'); exportDropdownToggle.setAttribute('aria-expanded', 'false');
         addDropdownMenu.classList.toggle('show');
     });
-
-    exportDropdownToggle.addEventListener('click', (event) => {
-        event.stopPropagation();
-        closeAllColorPalettes();
-        addDropdownMenu.classList.remove('show');
-        const expanded = exportDropdownMenu.classList.toggle('show');
-        exportDropdownToggle.setAttribute('aria-expanded', String(expanded));
+    exportDropdownToggle.addEventListener('click', (e) => {
+        e.stopPropagation(); closeAllColorPalettes(); addDropdownMenu.classList.remove('show');
+        exportDropdownToggle.setAttribute('aria-expanded', String(exportDropdownMenu.classList.toggle('show')));
     });
-
     document.addEventListener('click', (event) => {
-        if (event.target.closest('.color-picker-wrapper')) {
-            return;
-        }
-        addDropdownMenu.classList.remove('show');
-        exportDropdownMenu.classList.remove('show');
-        exportDropdownToggle.setAttribute('aria-expanded', 'false');
-        closeAllColorPalettes();
-        if (!event.target.closest('.text-color-floating-palette') && !event.target.closest('.rich-text-input')) {
-            hideTextColorPalette();
-        }
+        if (event.target.closest('.color-picker-wrapper')) return;
+        addDropdownMenu.classList.remove('show'); exportDropdownMenu.classList.remove('show');
+        exportDropdownToggle.setAttribute('aria-expanded', 'false'); closeAllColorPalettes();
+        if (!event.target.closest('.text-color-floating-palette') && !event.target.closest('.rich-text-input')) hideTextColorPalette();
     });
-
-    const dropdownItems = addDropdownMenu.querySelectorAll('.dropdown-item');
-    dropdownItems.forEach((item) => {
+    addDropdownMenu.querySelectorAll('.dropdown-item').forEach((item) => {
         item.addEventListener('click', (e) => {
             const count = parseInt(e.target.dataset.addCount, 10);
-            if (Number.isInteger(count) && count > 0) {
-                runEditorTransaction(`添加 ${count} 个分镜`, () => {
-                    for (let i = 0; i < count; i++) {
-                        addShot(false);
-                    }
-                });
-            }
+            if (Number.isInteger(count) && count > 0) runEditorTransaction(`添加 ${count} 个分镜`, () => { for (let i = 0; i < count; i++) addShot(false); });
             addDropdownMenu.classList.remove('show');
         });
     });
-
     async function navigateToHome(options = {}) {
-        const {
-            syncHistory = true,
-            replaceHistory = false,
-            flushSave = true
-        } = options;
-
+        const { syncHistory = true, replaceHistory = false, flushSave = true } = options;
         if (isShareMode) return;
-        if (flushSave && !await prepareToLeaveCurrentProject()) {
-            switchToEditor({ syncHistory: true, replaceHistory: true });
-            return false;
-        }
-        resetProjectHistoryState();
-        await releaseCurrentLock();
-        await releaseProjectPresence();
-        teardownCollab();
-        switchToHome({ syncHistory, replaceHistory });
-        await refreshProjects();
+        if (flushSave && !await prepareToLeaveCurrentProject()) { switchToEditor({ syncHistory: true, replaceHistory: true }); return false; }
+        resetProjectHistoryState(); await releaseProjectPresence(); teardownCollab();
+        switchToHome({ syncHistory, replaceHistory }); await refreshProjects();
         return true;
     }
-
-    backToHomeBtn.addEventListener('click', () => {
-        navigateToHome().catch((error) => {
-            console.error('Navigate home failed:', error);
-            alert('返回主页失败，请稍后重试。');
-        });
-    });
-
-    if (isShareMode) backToHomeBtn.classList.add('hidden');
-    if (isShareMode) mobileBackToHomeBtn?.classList.add('hidden');
-    manageSharingBtn?.addEventListener('click', () => {
-        if (currentProject && currentCapabilities.canManageMembers) openSharingDialog(currentProject);
-    });
-
+    backToHomeBtn.addEventListener('click', () => navigateToHome().catch((err) => { console.error('Navigate home failed:', err); alert('返回主页失败，请稍后重试。'); }));
+    if (isShareMode) { backToHomeBtn.classList.add('hidden'); mobileBackToHomeBtn?.classList.add('hidden'); }
+    manageSharingBtn?.addEventListener('click', () => { if (currentProject && currentCapabilities.canManageMembers) openSharingDialog(currentProject); });
     exportPdfBtn.addEventListener('click', async () => {
         if (isPreparingPrint) return;
         isPreparingPrint = true;
         const previousDisabled = exportPdfBtn.disabled;
-        exportPdfBtn.disabled = true;
-        exportPdfBtn.setAttribute('aria-busy', 'true');
+        exportPdfBtn.disabled = true; exportPdfBtn.setAttribute('aria-busy', 'true');
         try {
             clearSelectedShotCards();
-            // 先把已加载的截图统一编码成内存 blob，打印页直接复用，减少排版解码开销
-            const sourceImages = storyboardGrid.querySelectorAll('.shot-image-preview');
-            const { urlMap, revokeAll } = await buildPrintImageUrlMap(sourceImages);
-            if (typeof activePrintBlobRevoker === 'function') {
-                try { activePrintBlobRevoker(); } catch { /* ignore */ }
-            }
-            activePrintBlobRevoker = revokeAll;
-            buildPrintLayout(urlMap);
-            await waitForImagesDecoded(printPages);
-            applyExportPdfDocumentTitle();
-            pauseCollabForPrint();
-            // 让出一帧再唤出打印，给浏览器一点时间完成排版
-            await new Promise((resolve) => {
-                requestAnimationFrame(() => setTimeout(resolve, 30));
-            });
+            const { urlMap, revokeAll } = await buildPrintImageUrlMap(storyboardGrid.querySelectorAll('.shot-image-preview'));
+            if (typeof activePrintBlobRevoker === 'function') { try { activePrintBlobRevoker(); } catch {} }
+            activePrintBlobRevoker = revokeAll; buildPrintLayout(urlMap);
+            await waitForImagesDecoded(printPages); applyExportPdfDocumentTitle(); pauseCollabForPrint();
+            await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 30)));
             window.print();
         } catch (error) {
             console.error('Export PDF failed:', error);
-            clearPrintLayout();
-            restoreDocumentTitleAfterPrint();
-            resumeCollabAfterPrint();
+            clearPrintLayout(); restoreDocumentTitleAfterPrint(); resumeCollabAfterPrint();
             window.alert('导出 PDF 失败，请稍后重试。');
-        } finally {
-            exportPdfBtn.disabled = previousDisabled;
-            exportPdfBtn.removeAttribute('aria-busy');
-            isPreparingPrint = false;
-        }
+        } finally { exportPdfBtn.disabled = previousDisabled; exportPdfBtn.removeAttribute('aria-busy'); isPreparingPrint = false; }
     });
-
     openRundownBtn?.addEventListener('click', () => {
-        exportDropdownMenu.classList.remove('show');
-        exportDropdownToggle.setAttribute('aria-expanded', 'false');
-        openRundownView().catch((error) => {
-            console.error('Open rundown failed:', error);
-            window.alert(error.message || '打开 Rundown 失败。');
-        });
+        exportDropdownMenu.classList.remove('show'); exportDropdownToggle.setAttribute('aria-expanded', 'false');
+        openRundownView().catch((err) => { console.error('Open rundown failed:', err); window.alert(err.message || '打开 Rundown 失败。'); });
     });
-
-    aspectRatioSelect.addEventListener('change', (e) => {
-        document.documentElement.style.setProperty('--shot-aspect', e.target.value);
-        scheduleSyncShotGroupFrames();
-        commitEditorChange('切换画幅');
-    });
-
+    aspectRatioSelect.addEventListener('change', (e) => { document.documentElement.style.setProperty('--shot-aspect', e.target.value); scheduleSyncShotGroupFrames(); commitEditorChange('切换画幅'); });
     if (projectInput) {
-        projectInput.addEventListener('input', () => {
-            commitEditorChange('修改项目名', { mergeKey: 'project-name', immediate: false });
-        });
-        projectInput.addEventListener('blur', () => {
-            sealHistoryInput();
-        });
+        projectInput.addEventListener('input', () => commitEditorChange('修改项目名', { mergeKey: 'project-name', immediate: false }));
+        projectInput.addEventListener('blur', () => sealHistoryInput());
     }
-
-    projectSortSelect.addEventListener('change', () => {
-        refreshProjects();
-    });
-
+    projectSortSelect.addEventListener('change', () => refreshProjects());
     projectSearchInput.addEventListener('input', () => {
-        if (searchTimer) {
-            clearTimeout(searchTimer);
-        }
-        searchTimer = setTimeout(() => {
-            searchTimer = null;
-            refreshProjects();
-        }, 180);
+        if (searchTimer) clearTimeout(searchTimer);
+        searchTimer = setTimeout(() => { searchTimer = null; refreshProjects(); }, 180);
     });
-
     window.addEventListener('beforeprint', () => {
         hideMultiSelectPanel();
-        // Rundown 导出有自己的打印 DOM，这里不要再构建主分镜打印布局（会触发 no-store 图片重拉）
         if (document.body.classList.contains('printing-rundown')) return;
-        if (!isPrintLayoutReady) {
-            buildPrintLayout();
-            pauseCollabForPrint();
-        }
+        if (!isPrintLayoutReady) { buildPrintLayout(); pauseCollabForPrint(); }
     });
-
-    window.addEventListener('afterprint', () => {
-        clearPrintLayout();
-        restoreDocumentTitleAfterPrint();
-        resumeCollabAfterPrint();
-    });
-
-    window.addEventListener('resize', () => {
-        scheduleSyncProjectHeaderWidth(false);
-        scheduleSyncSceneHeaderInputByViewport();
-        scheduleSyncShotGroupFrames();
-        refreshMultiSelectPanel();
-        hideTextColorPalette();
-    });
-    const heartbeatAfterPageResume = () => {
-        if (!document.hidden) {
-            heartbeatCurrentProjectLock();
-            heartbeatProjectPresence();
-        }
-    };
+    window.addEventListener('afterprint', () => { clearPrintLayout(); restoreDocumentTitleAfterPrint(); resumeCollabAfterPrint(); });
+    window.addEventListener('resize', () => { scheduleSyncProjectHeaderWidth(false); scheduleSyncSceneHeaderInputByViewport(); scheduleSyncShotGroupFrames(); refreshMultiSelectPanel(); hideTextColorPalette(); });
+    const heartbeatAfterPageResume = () => { if (!document.hidden) heartbeatProjectPresence(); };
     document.addEventListener('visibilitychange', heartbeatAfterPageResume);
     window.addEventListener('pageshow', heartbeatAfterPageResume);
     window.addEventListener('focus', heartbeatAfterPageResume);
-    window.addEventListener('scroll', () => {
-        scheduleSyncSceneHeaderInputByViewport();
-    }, { passive: true });
-    if (document.fonts && document.fonts.ready) {
-        document.fonts.ready.then(() => {
-            if (!editorView.classList.contains('hidden')) {
-                scheduleSyncProjectHeaderWidth(false);
-                scheduleSyncSceneHeaderInputByViewport();
-                scheduleSyncShotGroupFrames();
-            }
-        }).catch(() => {
-            // ignore font readiness failures
-        });
-    }
+    window.addEventListener('scroll', () => scheduleSyncSceneHeaderInputByViewport(), { passive: true });
+    document.fonts?.ready?.then(() => {
+        if (!editorView.classList.contains('hidden')) { scheduleSyncProjectHeaderWidth(false); scheduleSyncSceneHeaderInputByViewport(); scheduleSyncShotGroupFrames(); }
+    }).catch(() => {});
     window.storyboardPrepareForExit = prepareToLeaveCurrentProject;
-
     window.addEventListener('beforeunload', (event) => {
-        if (hasUnsavedChanges || pendingSavePromise || saveTimer) {
-            event.preventDefault();
-            event.returnValue = '';
-            return;
-        }
-        releaseCurrentLock();
-        releaseProjectPresence();
-        teardownCollab();
+        if (hasUnsavedChanges || pendingSavePromise || saveTimer) { event.preventDefault(); event.returnValue = ''; return; }
+        releaseProjectPresence(); teardownCollab();
     });
-    window.addEventListener('pagehide', () => {
-        if (collabClient) {
-            try { collabClient.disconnect(); } catch { /* ignore */ }
-        }
-    });
-    window.addEventListener('storyboard-before-logout', () => { releaseCurrentLock(); releaseProjectPresence(); teardownCollab(); });
-
+    window.addEventListener('pagehide', () => { if (collabClient) { try { collabClient.disconnect(); } catch {} } });
+    window.addEventListener('storyboard-before-logout', () => { releaseProjectPresence(); teardownCollab(); });
     async function applyRoute(route, options = {}) {
-        const { syncHistory = true, replaceHistory = false, flushSave = true } = options;
-        const normalizedProjectId = normalizeProjectId(route?.projectId);
-
+        const { syncHistory = true, replaceHistory = false, flushSave = true } = options, normalizedProjectId = normalizeProjectId(route?.projectId);
         if (['editor', 'rundown'].includes(route?.view) && normalizedProjectId) {
-            const opened = await openProject(normalizedProjectId, {
-                syncHistory: route.view === 'editor' ? syncHistory : false,
-                replaceHistory,
-                flushSave
-            });
-            if (opened && route.view === 'rundown') {
-                await openRundownView({ syncHistory, replaceHistory, flushSave: false });
-            }
+            const opened = await openProject(normalizedProjectId, { syncHistory: route.view === 'editor' ? syncHistory : false, replaceHistory, flushSave });
+            if (opened && route.view === 'rundown') await openRundownView({ syncHistory, replaceHistory, flushSave: false });
             return;
         }
-
         await navigateToHome({ syncHistory, replaceHistory, flushSave });
     }
-
-    function resolveInitialRoute() {
-        return resolveRouteFromLocation();
-    }
-
+    const resolveInitialRoute = () => resolveRouteFromLocation();
     async function restoreInitialView() {
         const initialRoute = resolveInitialRoute();
-        try {
-            await applyRoute(initialRoute, {
-                syncHistory: true,
-                replaceHistory: true,
-                flushSave: false
-            });
-        } catch (error) {
+        try { await applyRoute(initialRoute, { syncHistory: true, replaceHistory: true, flushSave: false }); }
+        catch (error) {
             if (initialRoute?.view === 'editor') {
                 console.warn('Restore editor view failed:', error);
-                await applyRoute({ view: 'home' }, {
-                    syncHistory: true,
-                    replaceHistory: true,
-                    flushSave: false
-                });
-                return;
+                return applyRoute({ view: 'home' }, { syncHistory: true, replaceHistory: true, flushSave: false });
             }
             throw error;
         }
     }
-
     window.addEventListener('popstate', (event) => {
         if (isShareMode) {
-            const wantsRundown = new URLSearchParams(window.location.search).get('view') === 'rundown';
-            if (wantsRundown) openRundownView({ syncHistory: false, flushSave: false });
-            else switchToEditor({ syncHistory: false });
-            return;
+            return new URLSearchParams(window.location.search).get('view') === 'rundown' ? openRundownView({ syncHistory: false, flushSave: false }) : switchToEditor({ syncHistory: false });
         }
-        const route = resolveRouteFromHistoryState(event.state)
-            || resolveRouteFromLocation()
-            || { view: 'home' };
-
-        applyRoute(route, {
-            syncHistory: false,
-            replaceHistory: false,
-            flushSave: true
-        }).catch((error) => {
+        const route = resolveRouteFromHistoryState(event.state) || resolveRouteFromLocation() || { view: 'home' };
+        applyRoute(route, { syncHistory: false, replaceHistory: false, flushSave: true }).catch((error) => {
             console.error('History navigation failed:', error);
-            applyRoute({ view: 'home' }, {
-                syncHistory: true,
-                replaceHistory: true,
-                flushSave: false
-            }).catch((fallbackError) => {
-                console.error('Fallback to home failed:', fallbackError);
-            });
+            applyRoute({ view: 'home' }, { syncHistory: true, replaceHistory: true, flushSave: false }).catch((err) => console.error('Fallback to home failed:', err));
         });
     });
-
     syncProjectHeaderWidth();
-    if (appUser?.isAdmin) {
-        window.setInterval(() => {
-            if (!homeView.classList.contains('hidden') && document.visibilityState === 'visible') {
-                refreshAdminPresence();
-            }
-        }, 5000);
-    }
+    if (appUser?.isAdmin) window.setInterval(() => { if (!homeView.classList.contains('hidden') && document.visibilityState === 'visible') refreshAdminPresence(); }, 5000);
     const initialViewPromise = isShareMode
         ? Promise.resolve().then(() => {
-            editLeaseToken = '';
-            saveConflictActive = false;
-            applyProjectToEditor(accessContext.project);
-            switchToEditor({ syncHistory: false });
-            setLockBanner('匿名只读分享');
-            applyEditorAccess();
-            if (new URLSearchParams(window.location.search).get('view') === 'rundown') {
-                return openRundownView({ syncHistory: false, flushSave: false });
-            }
+            saveConflictActive = false; applyProjectToEditor(accessContext.project); switchToEditor({ syncHistory: false });
+            setLockBanner('匿名只读分享'); applyEditorAccess();
+            if (new URLSearchParams(window.location.search).get('view') === 'rundown') return openRundownView({ syncHistory: false, flushSave: false });
         })
         : restoreInitialView();
-    initialViewPromise.catch((error) => {
-        console.error('Initialize app failed:', error);
-        if (isShareMode) return;
-        applyRoute({ view: 'home' }, {
-            syncHistory: true,
-            replaceHistory: true,
-            flushSave: false
-        }).catch((fallbackError) => {
-            console.error('Fallback to home failed:', fallbackError);
-        });
-    }).finally(() => {
-        clearPreloadViewClasses();
-    });
+    initialViewPromise
+        .catch((error) => {
+            console.error('Initialize app failed:', error);
+            if (!isShareMode) applyRoute({ view: 'home' }, { syncHistory: true, replaceHistory: true, flushSave: false }).catch((err) => console.error('Fallback to home failed:', err));
+        })
+        .finally(() => clearPreloadViewClasses());
 });
