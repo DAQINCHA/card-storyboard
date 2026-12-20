@@ -2535,8 +2535,10 @@ document.addEventListener('DOMContentLoaded', async () => {
             const btn = el('button', 'new-project-btn', '', { type: 'button', id: 'create-project-btn', 'aria-label': '创建新项目' });
             const clap = el('span', 'new-project-clap', '', { 'aria-hidden': 'true' });
             const hinge = el('span', 'new-project-clap-hinge');
-            hinge.innerHTML = '<svg viewBox="0 0 32 28" width="32" height="28" fill="none" aria-hidden="true"><path d="M0 0H11L28.5 28H0V0Z" fill="var(--new-clap-hinge-bg)" /><path d="M11 0L28.5 28" stroke="currentColor" stroke-width="1.6" stroke-dasharray="3 3" /><circle cx="6.5" cy="9" r="2" stroke="currentColor" stroke-width="1.4" /><circle cx="6.5" cy="20" r="2" stroke="currentColor" stroke-width="1.4" /><circle cx="16" cy="20" r="2" stroke="currentColor" stroke-width="1.4" /></svg>';
-            clap.append(hinge, el('span', 'new-project-clap-stripes'));
+            hinge.innerHTML = '<svg viewBox="0 0 22 22" width="22" height="22" fill="none" aria-hidden="true"><path d="M10 0L22 22" stroke="currentColor" stroke-width="1.4" stroke-dasharray="3 2.5" /><line x1="16" y1="11" x2="22" y2="11" stroke="currentColor" stroke-width="1.4" stroke-dasharray="3 2.5" /><circle cx="5.5" cy="6.5" r="1.6" stroke="currentColor" stroke-width="1.3" /><circle cx="5.5" cy="16" r="1.6" stroke="currentColor" stroke-width="1.3" /><circle cx="13" cy="16" r="1.6" stroke="currentColor" stroke-width="1.3" /></svg>';
+            const stripes = el('span', 'new-project-clap-stripes');
+            stripes.innerHTML = '<svg viewBox="0 0 198 22" preserveAspectRatio="none" fill="none" aria-hidden="true"><line x1="0" y1="11" x2="198" y2="11" stroke="currentColor" stroke-width="1.3" stroke-dasharray="3.5 3" vector-effect="non-scaling-stroke" /><path d="M10 0L16 11L10 22M34 0L40 11L34 22M58 0L64 11L58 22M82 0L88 11L82 22M106 0L112 11L106 22M130 0L136 11L130 22M154 0L160 11L154 22M178 0L184 11L178 22" stroke="currentColor" stroke-width="1.3" stroke-dasharray="3 2.5" vector-effect="non-scaling-stroke" /></svg>';
+            clap.append(hinge, stripes);
             const stage = el('span', 'new-project-stage', '', { 'aria-hidden': 'true' });
             stage.append(el('span', 'new-project-plus', '+'));
             btn.append(clap, stage, el('span', 'new-project-title', '创建新项目'));

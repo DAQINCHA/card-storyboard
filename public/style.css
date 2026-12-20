@@ -251,7 +251,7 @@ html.preload-view-editor #editor-view, html.preload-view-editor #editor-view.hid
 .account-project-owner { overflow: hidden; font-size: 0.78rem; text-overflow: ellipsis; }
 .account-project-meta { flex: 0 0 auto; color: #94a3b8; font-size: 0.68rem; }
 .account-project-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 1.25rem; align-items: stretch; }
-.new-project-card { --clap-ink: #292821; --new-clap-hinge-bg: color-mix(in srgb, var(--card-bg) 52%, var(--bg-color)); display: flex; height: 100%; }
+.new-project-card { --clap-ink: #292821; display: flex; height: 100%; }
 .new-project-btn {
     display: flex; flex-direction: column; width: 100%; height: 100%; padding: 0; text-align: center;
     border: 1.5px dashed var(--text-main); border-radius: 8px; background: color-mix(in srgb, var(--card-bg) 52%, transparent);
@@ -259,16 +259,13 @@ html.preload-view-editor #editor-view, html.preload-view-editor #editor-view.hid
     transition: transform 0.2s ease, border-color 0.2s ease, background-color 0.2s ease, box-shadow 0.2s ease;
 }
 .new-project-clap {
-    position: relative; display: flex; align-items: stretch; height: 22px; flex: 0 0 auto;
+    display: flex; flex-direction: row; align-items: stretch; height: 22px; flex: 0 0 auto;
     border-bottom: 1.5px dashed var(--text-main); overflow: hidden;
 }
-.new-project-clap-hinge { position: absolute; left: 0; top: 0; height: 100%; z-index: 2; display: block; pointer-events: none; }
+.new-project-clap-hinge { flex: 0 0 auto; height: 100%; display: block; pointer-events: none; }
 .new-project-clap-hinge svg { display: block; height: 100%; width: auto; color: var(--clap-ink); }
-.new-project-clap-stripes {
-    flex: 1 1 auto; display: block; height: 100%;
-    background-image: url("data:image/svg+xml;charset=UTF-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 28' fill='none' stroke='%23292821' stroke-width='1.6' stroke-dasharray='3 3'%3E%3Cpath d='M0 14h24'/%3E%3Cpath d='M12 0l12 14-12 14'/%3E%3Cpath d='M0 0l12 14-12 14'/%3E%3C/svg%3E");
-    background-repeat: repeat-x; background-size: 19px 22px;
-}
+.new-project-clap-stripes { flex: 1 1 auto; min-width: 0; height: 100%; display: block; color: var(--clap-ink); }
+.new-project-clap-stripes svg { display: block; width: 100%; height: 100%; }
 .new-project-stage { display: flex; align-items: center; justify-content: center; width: 100%; aspect-ratio: 16/9; }
 .new-project-plus { font-size: 2.1rem; font-weight: 300; line-height: 1; color: var(--text-main); }
 .new-project-title {
@@ -291,14 +288,13 @@ html.preload-view-editor #editor-view, html.preload-view-editor #editor-view.hid
 .project-card[data-access-role="editor"] { --clap-accent: #3b82f6; }
 .project-card[data-access-role="viewer"] { --clap-accent: #e9b84c; }
 .project-card-clap {
-    position: relative; height: 22px; flex: 0 0 auto; display: flex; flex-direction: column;
+    display: flex; flex-direction: row; align-items: stretch; height: 22px; flex: 0 0 auto;
     border-bottom: 1.5px solid var(--text-main); background: var(--clap-ink); overflow: hidden; cursor: pointer;
 }
-.project-card-clap-hinge { position: absolute; left: 0; top: 0; height: 100%; z-index: 2; display: block; pointer-events: none; }
+.project-card-clap-hinge { flex: 0 0 auto; height: 100%; display: block; pointer-events: none; }
 .project-card-clap-hinge svg { display: block; height: 100%; width: auto; }
-.project-card-clap-strip { display: block; min-height: 0; }
-.project-card-clap-strip.is-top { flex: 1; border-bottom: 1.5px solid var(--clap-ink); background-image: repeating-linear-gradient(58deg, var(--clap-accent) 0 11px, var(--clap-ink) 11px 22px); }
-.project-card-clap-strip.is-bottom { flex: 1; background-image: repeating-linear-gradient(122deg, var(--clap-accent) 0 11px, var(--clap-ink) 11px 22px); }
+.project-card-clap-stripes { flex: 1 1 auto; min-width: 0; height: 100%; display: block; }
+.project-card-clap-stripes svg { display: block; width: 100%; height: 100%; }
 .project-card-cover-wrap { position: relative; border-bottom: 1.5px solid var(--text-main); }
 .project-card-cover {
     display: block; width: 100%; aspect-ratio: 16/9; padding: 0; border: 0; border-radius: 0;
@@ -1369,7 +1365,6 @@ body.is-sorting { cursor: grabbing; }
         box-shadow: none;
     }
 
-    .new-project-card:hover { --new-clap-hinge-bg: var(--card-bg); }
     .new-project-card:hover .new-project-btn { transform: translate(-2px, -2px); border-color: var(--text-main); background: var(--card-bg); box-shadow: 5px 5px 0 var(--home-action-green); }
     .new-project-card:hover .new-project-title, .new-project-card:hover .new-project-plus { color: var(--primary-color); }
     .project-card:hover { transform: translate(-2px, -2px); box-shadow: 5px 5px 0 var(--text-main); }
@@ -1543,18 +1538,14 @@ body.is-sorting { cursor: grabbing; }
     .project-card-title:hover, .project-card-title[contenteditable="true"], .project-delete-btn { color: #ef806d; }
     .project-card-title[contenteditable="true"] { background: #24251f; box-shadow: 0 0 0 2px rgba(239, 128, 109, 0.55); }
 
-    .new-project-card { --clap-ink: #d5cfc2; --new-clap-hinge-bg: color-mix(in srgb, #24251f 52%, #171814); }
+    .new-project-card { --clap-ink: #d5cfc2; }
     .new-project-btn {
         border-color: #d5cfc2;
         background: color-mix(in srgb, #24251f 52%, transparent);
         color: #f0eadc;
     }
     .new-project-clap { border-bottom-color: #d5cfc2; }
-    .new-project-clap-stripes {
-        background-image: url("data:image/svg+xml;charset=UTF-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 28' fill='none' stroke='%23d5cfc2' stroke-width='1.6' stroke-dasharray='3 3'%3E%3Cpath d='M0 14h24'/%3E%3Cpath d='M12 0l12 14-12 14'/%3E%3Cpath d='M0 0l12 14-12 14'/%3E%3C/svg%3E");
-    }
     .new-project-title { border-top-color: #d5cfc2; color: #f0eadc; }
-    .new-project-card:hover { --new-clap-hinge-bg: #24251f; }
     .new-project-card:hover .new-project-btn { border-color: #f0eadc; background: #24251f; box-shadow: 5px 5px 0 #5f887c; }
     .new-project-card:hover .new-project-title, .new-project-card:hover .new-project-plus { color: #ef806d; }
 
