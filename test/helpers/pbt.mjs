@@ -502,8 +502,10 @@ export function forAll(
   predicate,
   { runs = Number(process.env.PBT_RUNS) || 80, seed = Number(process.env.PBT_SEED) || 0x5eed1234, maxShrinks = 200 } = {}
 ) {
+  const envRuns = Number(process.env.PBT_RUNS);
+  const totalRuns = Number.isInteger(envRuns) && envRuns > 0 ? Math.max(runs, envRuns) : runs;
   const rng = createRng(seed);
-  for (let i = 0; i < runs; i += 1) {
+  for (let i = 0; i < totalRuns; i += 1) {
     const val = arbitrary.generate(rng);
     const initial = runSyncPredicate(predicate, val);
     if (initial.ok) continue;
@@ -535,7 +537,7 @@ export function forAll(
     throw buildFailureError({
       seed,
       run: i + 1,
-      runs,
+      runs: totalRuns,
       shrinkSteps,
       counterexample: current,
       error: lastError
@@ -548,8 +550,13 @@ export async function forAllAsync(
   asyncPredicate,
   { runs = Number(process.env.PBT_RUNS) || 20, seed = Number(process.env.PBT_SEED) || 0x5eed1234, maxShrinks = 60 } = {}
 ) {
+  const envAsync = Number(process.env.PBT_ASYNC_RUNS);
+  const envSync = Number(process.env.PBT_RUNS);
+  const totalRuns = Number.isInteger(envAsync) && envAsync > 0
+    ? envAsync
+    : (Number.isInteger(envSync) && envSync > 0 ? Math.max(runs, Math.min(50, Math.ceil(envSync / 10))) : runs);
   const rng = createRng(seed);
-  for (let i = 0; i < runs; i += 1) {
+  for (let i = 0; i < totalRuns; i += 1) {
     const val = arbitrary.generate(rng);
     const initial = await runAsyncPredicate(asyncPredicate, val);
     if (initial.ok) continue;
@@ -581,7 +588,7 @@ export async function forAllAsync(
     throw buildFailureError({
       seed,
       run: i + 1,
-      runs,
+      runs: totalRuns,
       shrinkSteps,
       counterexample: current,
       error: lastError
