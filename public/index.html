@@ -16,7 +16,7 @@
     <link rel="icon" type="image/png" sizes="32x32" href="/icons/icon-32.png?v=2">
     <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png?v=2">
     <link rel="manifest" href="/manifest.webmanifest?v=2">
-    <link rel="stylesheet" href="/style.css?v=3">
+    <link rel="stylesheet" href="/style.css?v=4">
     <script src="/vendor/sortable-lite.js?v=3" defer></script>
 </head>
 
@@ -251,14 +251,32 @@
 
     <template id="project-card-template">
         <article class="project-card">
+            <div class="project-card-clap" aria-hidden="true">
+                <span class="project-card-clap-hinge">
+                    <svg viewBox="0 0 32 28" width="32" height="28" fill="none" aria-hidden="true">
+                        <path d="M0 0H11L28.5 28H0V0Z" fill="var(--clap-accent)" />
+                        <path d="M11 0L28.5 28" stroke="var(--clap-ink)" stroke-width="1.6" />
+                        <circle cx="6.5" cy="9" r="2" fill="var(--clap-ink)" />
+                        <circle cx="6.5" cy="20" r="2" fill="var(--clap-ink)" />
+                        <circle cx="16" cy="20" r="2" fill="var(--clap-ink)" />
+                    </svg>
+                </span>
+                <span class="project-card-clap-strip is-top"></span>
+                <span class="project-card-clap-strip is-bottom"></span>
+            </div>
             <div class="project-card-cover-wrap">
-                <button class="project-card-cover" type="button"><span class="project-card-cover-inner"></span></button>
+                <button class="project-card-cover" type="button" aria-label="打开项目"><span class="project-card-cover-inner"></span></button>
                 <button class="project-duplicate-btn" type="button" title="复制项目" aria-label="复制项目"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="1.8" stroke="currentColor" stroke-width="1.8" /><path d="M5 15V5.8C5 4.81 5.81 4 6.8 4H16" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /></svg></button>
                 <button class="project-pin-btn" type="button" title="置顶项目" aria-label="置顶项目"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 3.5l2.58 5.22 5.76.84-4.17 4.06.99 5.74L12 16.66 6.84 19.36l.99-5.74L3.66 9.56l5.76-.84L12 3.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" /></svg></button>
                 <button class="project-delete-btn" type="button" title="删除项目" aria-label="删除项目"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 7h16M9 7V5h6v2M10 11v6M14 11v6M7 7l1 12h8l1-12" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /></svg></button>
             </div>
-            <h3 class="project-card-title"></h3>
-            <p class="project-card-updated"></p>
+            <div class="project-card-body">
+                <h3 class="project-card-title"></h3>
+            </div>
+            <footer class="project-card-footer">
+                <p class="project-card-updated"><span class="project-card-date-prefix">DATE </span><span class="project-card-date-value"></span></p>
+                <span class="project-card-shots"></span>
+            </footer>
         </article>
     </template>
 
@@ -348,7 +366,7 @@
         </article>
     </template>
 
-    <script type="module" src="/script.js?v=3"></script>
+    <script type="module" src="/script.js?v=4"></script>
 </body>
 
 </html>

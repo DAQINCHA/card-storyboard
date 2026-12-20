@@ -2382,6 +2382,14 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     const collabClientId = PROJECT_PRESENCE_ID, cardReleaseTimers = new Map();
     const formatUpdatedTime = (value) => (value ? `最近修改 ${value}` : '');
+    const formatProjectDate = (value) => {
+        const match = String(value ?? '').match(/^\d{4}-\d{2}-\d{2}/);
+        return match ? match[0] : '';
+    };
+    const formatProjectShotCount = (count) => {
+        const n = Math.max(0, Math.trunc(Number(count) || 0));
+        return `${n} ${n === 1 ? 'SHOT' : 'SHOTS'}`;
+    };
     function loadPinnedProjectIds() {
         try {
             const parsed = JSON.parse(localStorage.getItem(PINNED_PROJECTS_KEY) || '[]');
@@ -2514,7 +2522,8 @@ document.addEventListener('DOMContentLoaded', async () => {
             event.preventDefault(); event.stopPropagation();
             if (isMobileView) openProjectSafely(project.id);
             else if (project.capabilities?.canEdit) startInlineProjectRename(project, titleEl);
-        } else if (target.closest('.project-card-cover')) openProjectSafely(project.id);
+        } else if (target.closest('.project-card-cover, .project-card-clap, .project-card-footer')) openProjectSafely(project.id);
+        else if (target.closest('.project-card-body')) openProjectSafely(project.id);
     });
 
     function renderProjects() {
@@ -2523,21 +2532,36 @@ document.addEventListener('DOMContentLoaded', async () => {
         projectsGrid.classList.toggle('is-admin-grouped', isAdminHome);
         const buildNewCard = () => {
             const card = el('article', 'new-project-card');
-            card.append(el('button', 'new-project-btn', '+', { type: 'button', id: 'create-project-btn' }), el('p', 'new-project-title', '创建新项目'));
+            const btn = el('button', 'new-project-btn', '', { type: 'button', id: 'create-project-btn', 'aria-label': '创建新项目' });
+            const clap = el('span', 'new-project-clap', '', { 'aria-hidden': 'true' });
+            const hinge = el('span', 'new-project-clap-hinge');
+            hinge.innerHTML = '<svg viewBox="0 0 32 28" width="32" height="28" fill="none" aria-hidden="true"><path d="M0 0H11L28.5 28H0V0Z" fill="var(--new-clap-hinge-bg)" /><path d="M11 0L28.5 28" stroke="currentColor" stroke-width="1.6" stroke-dasharray="3 3" /><circle cx="6.5" cy="9" r="2" stroke="currentColor" stroke-width="1.4" /><circle cx="6.5" cy="20" r="2" stroke="currentColor" stroke-width="1.4" /><circle cx="16" cy="20" r="2" stroke="currentColor" stroke-width="1.4" /></svg>';
+            clap.append(hinge, el('span', 'new-project-clap-stripes'));
+            const stage = el('span', 'new-project-stage', '', { 'aria-hidden': 'true' });
+            stage.append(el('span', 'new-project-plus', '+'));
+            btn.append(clap, stage, el('span', 'new-project-title', '创建新项目'));
+            card.append(btn);
             return card;
         };
         const buildCard = (project) => {
             const frag = projectCardTemplate.content.cloneNode(true), card = frag.querySelector('.project-card');
             const coverInner = frag.querySelector('.project-card-cover-inner'), title = frag.querySelector('.project-card-title');
+            const cover = frag.querySelector('.project-card-cover');
+            const updatedEl = frag.querySelector('.project-card-updated');
             const pinned = isProjectPinned(project.id), accessRole = String(project.accessRole || '').toLowerCase();
             card.dataset.projectId = String(project.id);
             if (accessRole) card.dataset.accessRole = accessRole;
             card.classList.toggle('pinned', pinned);
             card.classList.toggle('no-preview', !project.previewImage);
             if (project.previewImage && coverInner) coverInner.style.backgroundImage = `url(${project.previewImage})`;
+            if (cover) cover.setAttribute('aria-label', `打开项目 ${project.name || '未命名项目'}`);
             title.textContent = project.name || '未命名项目';
             if (!project.capabilities?.canEdit) title.classList.add('is-readonly');
-            frag.querySelector('.project-card-updated').textContent = formatUpdatedTime(project.updatedAt);
+            const dateValueEl = frag.querySelector('.project-card-date-value');
+            if (dateValueEl) dateValueEl.textContent = formatProjectDate(project.updatedAt) || '—';
+            if (updatedEl) updatedEl.title = formatUpdatedTime(project.updatedAt);
+            const shotsEl = frag.querySelector('.project-card-shots');
+            if (shotsEl) shotsEl.textContent = formatProjectShotCount(project.shotCount);
             updatePinButtonState(frag.querySelector('.project-pin-btn'), pinned);
             frag.querySelector('.project-delete-btn')?.classList.toggle('hidden', !project.capabilities?.canDelete);
             frag.querySelector('.project-duplicate-btn')?.classList.toggle('hidden', !project.capabilities?.canDuplicate);
