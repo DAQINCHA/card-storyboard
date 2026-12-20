@@ -1324,7 +1324,7 @@ registerInvariant(
   test,
   'I-C28',
   'style.css dark mode .home-search:focus overrides cream background and .pinned.no-preview beats light-mode (0,4,0)',
-  { knownBrokenInBaseline: true, reason: 'dark mode .home-search:focus lacks background override and .no-preview lacks .pinned selector' },
+  { knownBrokenInBaseline: false, reason: 'dark mode .home-search:focus lacks background override and .no-preview lacks .pinned selector' },
   () => {
     const css = readRepoFile('public/style.css');
     const darkBlocks = extractTopLevelAtBlocks(css, '@media screen and (prefers-color-scheme: dark)');
@@ -1367,7 +1367,7 @@ registerInvariant(
   test,
   'I-C29',
   'style.css .rundown-mobile-day-chip border-radius: 999px specificity >= .rundown-view button',
-  { knownBrokenInBaseline: true, reason: '.rundown-view button (0,1,1) beats .rundown-mobile-day-chip (0,1,0)' },
+  { knownBrokenInBaseline: false, reason: '.rundown-view button (0,1,1) beats .rundown-mobile-day-chip (0,1,0)' },
   () => {
     const css = stripCssComments(readRepoFile('public/style.css'));
     const topRules = parseCssRules(css);
@@ -1396,7 +1396,7 @@ registerInvariant(
   test,
   'I-C30',
   'style.css .shot-card.is-remote-locked must not collide with multi-selected::after and sits above .shot-header (z-index > 40)',
-  { knownBrokenInBaseline: true, reason: '.shot-card.is-remote-locked::after collides with ::after and has z-index: 2 <= 40' },
+  { knownBrokenInBaseline: false, reason: '.shot-card.is-remote-locked::after collides with ::after and has z-index: 2 <= 40' },
   () => {
     const css = stripCssComments(readRepoFile('public/style.css'));
     const rules = parseCssRules(css);
@@ -1434,7 +1434,7 @@ registerInvariant(
   test,
   'I-C31',
   'style.css responsive @media (max-width) rules include screen and, and @media print hides .rundown-view & .takeover-alert-backdrop',
-  { knownBrokenInBaseline: true, reason: 'bare @media (max-width: ...) pollutes print and @media print omits .rundown-view/.takeover-alert-backdrop' },
+  { knownBrokenInBaseline: false, reason: 'bare @media (max-width: ...) pollutes print and @media print omits .rundown-view/.takeover-alert-backdrop' },
   () => {
     const css = stripCssComments(readRepoFile('public/style.css'));
     const maxWidthMedia = extractTopLevelAtBlocks(css, '@media').filter((b) => /max-width\s*:/.test(b.header));
@@ -1456,7 +1456,7 @@ registerInvariant(
   test,
   'I-C32',
   'style.css mobile .home-main and .clipboard-toast must account for env(safe-area-inset-bottom)',
-  { knownBrokenInBaseline: true, reason: 'mobile .home-main lacks padding-bottom safe-area and .clipboard-toast uses bottom: 12px' },
+  { knownBrokenInBaseline: false, reason: 'mobile .home-main lacks padding-bottom safe-area and .clipboard-toast uses bottom: 12px' },
   () => {
     const css = readRepoFile('public/style.css');
     const mobile768Blocks = extractTopLevelAtBlocks(css, '@media')
@@ -1504,7 +1504,7 @@ registerInvariant(
   test,
   'I-C34',
   'index.html must not have <img src=""> or <div> nested inside <button>',
-  { knownBrokenInBaseline: true, reason: 'index.html has <img class="shot-image-preview" src=""> and <div class="project-card-cover-inner"> inside <button>' },
+  { knownBrokenInBaseline: false, reason: 'index.html has <img class="shot-image-preview" src=""> and <div class="project-card-cover-inner"> inside <button>' },
   () => {
     const html = readRepoFile('public/index.html');
     assert.equal(
