@@ -1896,7 +1896,11 @@ html.is-mobile-view .edit-lock-banner { display: none !important; }
 /* ========================================================= */
 
 @media print {
-    :root { --home-action-green: #8ab6a9; --primary-color: #dc624e; }
+    :root {
+        --bg-color: #ffffff; --card-bg: #ffffff; --shot-writing-bg: #ffffff; --orange-header: #ffffff;
+        --bg-paper: #ffffff; --surface: #ffffff; --surface-soft: #ffffff; --surface-tint: #ffffff; --surface-focus: #ffffff; --surface-thumb: #ffffff;
+        --home-action-green: #8ab6a9; --primary-color: #dc624e;
+    }
     @page { size: 16in 9in; margin: 8mm 10mm 14mm 10mm; }
 
     body { margin: 0; padding: 0; background: white; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
