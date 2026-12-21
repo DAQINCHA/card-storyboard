@@ -4,6 +4,10 @@
     --text-main: #292821; --text-muted: #6f6a60; --border-color: #b9b2a4;
     --primary-color: #dc624e; --primary-hover: #bd4a3a; --danger-color: #cf4438;
     --home-action-green: #8ab6a9; --home-action-green-hover: #74a394;
+    --role-owner-color: #8ab6a9; --role-owner-ink: #292821; --role-owner-text: #5f887c;
+    --role-admin-color: #dc4f43; --role-admin-ink: #fffdf8; --role-admin-text: #dc4f43;
+    --role-editor-color: #3b82f6; --role-editor-ink: #fffdf8; --role-editor-text: #2563eb;
+    --role-viewer-color: #e9b84c; --role-viewer-ink: #292821; --role-viewer-text: #8f7130;
     --shot-card-shadow-color: #e9b84c; --shot-group-connector-color: #292821;
     --bg-paper: var(--bg-color); --surface: var(--card-bg); --surface-soft: #f3edde; --surface-tint: #ebe4d6; --surface-focus: #f6f1e6; --surface-thumb: #e8e5dc;
     --border-strong: var(--text-main); --border-control: #878276; --border-divider: #c9c2b5; --border-line: #a9a295;
@@ -283,10 +287,10 @@ html.preload-view-editor #editor-view, html.preload-view-editor #editor-view.hid
     overflow: hidden; box-shadow: 2px 3px 0 var(--project-card-shadow);
     transition: transform 0.2s ease, box-shadow 0.2s ease;
 }
-.project-card[data-access-role="owner"] { --clap-accent: #8ab6a9; }
-.project-card[data-access-role="admin"] { --clap-accent: #dc4f43; }
-.project-card[data-access-role="editor"] { --clap-accent: #3b82f6; }
-.project-card[data-access-role="viewer"] { --clap-accent: #e9b84c; }
+.project-card[data-access-role="owner"] { --clap-accent: var(--role-owner-color); }
+.project-card[data-access-role="admin"] { --clap-accent: var(--role-admin-color); }
+.project-card[data-access-role="editor"] { --clap-accent: var(--role-editor-color); }
+.project-card[data-access-role="viewer"] { --clap-accent: var(--role-viewer-color); }
 .project-card-clap {
     display: flex; flex-direction: row; align-items: stretch; height: 22px; flex: 0 0 auto;
     border-bottom: 1.5px solid var(--text-main); background: var(--clap-ink); overflow: hidden; cursor: pointer;
@@ -868,10 +872,10 @@ body.is-sorting { cursor: grabbing; }
     white-space: nowrap;
 }
 
-.access-badge[data-role="owner"] { color: #5f887c; }
-.access-badge[data-role="admin"] { color: #dc4f43; }
-.access-badge[data-role="editor"] { color: #2563eb; }
-.access-badge[data-role="viewer"], .access-badge[data-role="anonymous"] { color: #8f7130; }
+.access-badge[data-role="owner"] { color: var(--role-owner-text); }
+.access-badge[data-role="admin"] { color: var(--role-admin-text); }
+.access-badge[data-role="editor"] { color: var(--role-editor-text); }
+.access-badge[data-role="viewer"], .access-badge[data-role="anonymous"] { color: var(--role-viewer-text); }
 
 .project-header::before {
     content: "";
@@ -887,11 +891,11 @@ body.is-sorting { cursor: grabbing; }
     pointer-events: none;
 }
 
-.project-header[data-access-role]::before { display: block; }
-.project-header[data-access-role="owner"]::before { background: #8ab6a9; }
-.project-header[data-access-role="admin"]::before { background: #dc4f43; }
-.project-header[data-access-role="editor"]::before { background: #3b82f6; }
-.project-header[data-access-role="viewer"]::before, .project-header[data-access-role="anonymous"]::before { background: #e9b84c; }
+.project-header[data-access-role="owner"] { --access-role-color: var(--role-owner-color); --access-role-ink: var(--role-owner-ink); }
+.project-header[data-access-role="admin"] { --access-role-color: var(--role-admin-color); --access-role-ink: var(--role-admin-ink); }
+.project-header[data-access-role="editor"] { --access-role-color: var(--role-editor-color); --access-role-ink: var(--role-editor-ink); }
+.project-header[data-access-role="viewer"], .project-header[data-access-role="anonymous"] { --access-role-color: var(--role-viewer-color); --access-role-ink: var(--role-viewer-ink); }
+.project-header[data-access-role]::before { display: block; background: var(--access-role-color); }
 
 /* ========================================================= */
 /* EDIT LOCK BANNER & COLLABORATION                          */
@@ -1383,6 +1387,10 @@ body.is-sorting { cursor: grabbing; }
         --text-main: #f0eadc; --text-muted: #aaa397; --border-color: #777165;
         --primary-color: #ef806d; --primary-hover: #ff9582; --danger-color: #cf4438;
         --home-action-green: #3f6f65; --home-action-green-hover: #4d8175;
+        --role-owner-color: #8ab6a9; --role-owner-ink: #171814; --role-owner-text: #8ab6a9;
+        --role-admin-color: #ef806d; --role-admin-ink: #171814; --role-admin-text: #ef806d;
+        --role-editor-color: #3b82f6; --role-editor-ink: #fffdf8; --role-editor-text: #3b82f6;
+        --role-viewer-color: #d2a946; --role-viewer-ink: #171814; --role-viewer-text: #d2a946;
         --shot-card-shadow-color: #8f7130; --shot-group-connector-color: #d5cfc2;
         --bg-paper: var(--bg-color); --surface: var(--card-bg); --surface-soft: #34352e; --surface-tint: #34352e; --surface-focus: #2c2d27; --surface-thumb: #34352e;
         --border-strong: var(--text-main); --border-control: #777165; --border-divider: #777165; --border-line: #777165;
@@ -1486,12 +1494,7 @@ body.is-sorting { cursor: grabbing; }
         box-shadow: 3px 3px 0 rgba(239, 128, 109, 0.5);
     }
 
-    /* 权限角标 & 成员选择器 */
-    .access-badge[data-role="owner"] { color: #8ab6a9; }
-    .access-badge[data-role="admin"] { color: #ef806d; }
-    .access-badge[data-role="editor"] { color: #3b82f6; }
-    .access-badge[data-role="viewer"], .access-badge[data-role="anonymous"] { color: #d2a946; }
-
+    /* 成员选择器 */
     .member-picker-dropdown { border-color: #d5cfc2; box-shadow: 4px 4px 0 rgba(0, 0, 0, 0.6); }
     .member-option:hover { background: #2c2d27; }
     .member-tag { border-color: #777165; background: #2c2d27; }
@@ -1505,10 +1508,6 @@ body.is-sorting { cursor: grabbing; }
         background: #24251f;
         box-shadow: 2px 3px 0 #0b0c0a;
     }
-    .project-card[data-access-role="owner"] { --clap-accent: #8ab6a9; }
-    .project-card[data-access-role="admin"] { --clap-accent: #ef806d; }
-    .project-card[data-access-role="editor"] { --clap-accent: #3b82f6; }
-    .project-card[data-access-role="viewer"] { --clap-accent: #d2a946; }
     .project-card-clap { border-bottom-color: #d5cfc2; background: #171814; }
     .project-card-cover-wrap { border-bottom-color: #d5cfc2; }
     .project-card-cover { background: #24251f; }
@@ -1746,13 +1745,9 @@ html.is-mobile-view .edit-lock-banner { display: none !important; }
     .mobile-project-bar { display: flex; align-items: center; gap: 0.55rem; width: 100%; min-width: 0; }
     .mobile-bar-icon-btn {
         flex: 0 0 auto; width: 36px; height: 36px; border: 1px solid var(--text-main); border-radius: var(--radius-md);
-        background: var(--home-action-green); color: #292821; display: inline-flex; align-items: center; justify-content: center; cursor: pointer;
+        background: var(--access-role-color, var(--role-owner-color)); color: var(--access-role-ink, var(--role-owner-ink));
+        display: inline-flex; align-items: center; justify-content: center; cursor: pointer;
     }
-    .project-header[data-access-role="owner"] .mobile-bar-icon-btn { background: #8ab6a9; color: #292821; }
-    .project-header[data-access-role="admin"] .mobile-bar-icon-btn { background: #dc4f43; color: #fffdf8; }
-    .project-header[data-access-role="editor"] .mobile-bar-icon-btn { background: #3b82f6; color: #fffdf8; }
-    .project-header[data-access-role="viewer"] .mobile-bar-icon-btn,
-    .project-header[data-access-role="anonymous"] .mobile-bar-icon-btn { background: #e9b84c; color: #292821; }
     .mobile-bar-icon-btn.hidden { display: none; }
 
     .mobile-bar-center { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 0.05rem; }
@@ -1894,11 +1889,6 @@ html.is-mobile-view .edit-lock-banner { display: none !important; }
     .rundown-mobile-text { font-size: 0.86rem; line-height: 1.5; color: var(--text-main); word-break: break-word; }
     .rundown-mobile-text.is-note { color: var(--primary-color); }
     .rundown-mobile-missing { color: var(--text-muted); font-size: 0.8rem; }
-}
-
-/* 手机端深色模式：owner 返回键取主题绿 + 浅色字 */
-@media screen and (max-width: 768px) and (prefers-color-scheme: dark) {
-    .project-header[data-access-role="owner"] .mobile-bar-icon-btn { background: var(--home-action-green); color: #f0eadc; }
 }
 
 /* ========================================================= */
