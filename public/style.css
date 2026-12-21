@@ -701,6 +701,7 @@ body.is-sorting { cursor: grabbing; }
 .shot-detail-select {
     appearance: none;
     width: 100%;
+    min-width: 0;
     border: 0;
     border-radius: 4px;
     padding: 0.23rem 1.05rem;
@@ -710,13 +711,49 @@ body.is-sorting { cursor: grabbing; }
     color: var(--text-main);
     background: transparent;
     text-align: center;
-    text-align-last: center;
+    text-overflow: ellipsis;
+    cursor: text;
+}
+
+.shot-detail-select::placeholder { color: #cbd5e1; font-style: italic; }
+.shot-detail-select:hover, .shot-detail-select:focus,
+.shot-detail-select[aria-expanded="true"] { outline: none; background: var(--bg-color); }
+.shot-detail-select:disabled { cursor: default; }
+
+.shot-combobox-dropdown {
+    position: fixed;
+    z-index: 1300;
+    box-sizing: border-box;
+    max-width: calc(100vw - 16px);
+    max-height: 220px;
+    overflow-y: auto;
+    padding: 0.25rem;
+    border: 1.5px solid var(--text-main);
+    border-radius: var(--radius-md);
+    background: var(--card-bg);
+    box-shadow: 3px 3px 0 color-mix(in srgb, var(--text-main) 18%, transparent);
+}
+
+.shot-combobox-dropdown[hidden] { display: none; }
+
+.shot-combobox-option {
+    padding: 0.3rem 0.45rem;
+    border-radius: var(--radius-sm);
+    color: var(--text-main);
+    font-size: 0.76rem;
+    line-height: 1.3;
+    text-align: left;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
     cursor: pointer;
 }
 
-.shot-detail-select:invalid { color: #cbd5e1; font-style: italic; }
-.shot-detail-select option { color: var(--text-main); font-style: normal; }
-.shot-detail-select:hover, .shot-detail-select:focus { outline: none; background: var(--bg-color); }
+.shot-combobox-option:hover, .shot-combobox-option.is-active { background: color-mix(in srgb, var(--primary-color) 10%, var(--card-bg)); }
+.shot-combobox-option.is-selected { color: var(--primary-color); font-weight: 700; }
+.shot-combobox-option.is-selected::after { content: '✓'; margin-left: 0.35rem; font-size: 0.7rem; }
+.shot-combobox-option.is-custom { color: var(--text-muted); font-style: italic; white-space: normal; word-break: break-word; }
+.shot-combobox-option.is-custom:not(:first-child) { margin-top: 0.15rem; padding-top: 0.35rem; border-top: 1px dashed var(--border-color); border-radius: 0 0 var(--radius-sm) var(--radius-sm); }
 .shot-select-divider { flex: 0 0 1px; width: 1px; height: 1rem; background: var(--border-divider); }
 .shot-select-print-field { flex: 1 1 0; min-width: 0; max-width: 8rem; color: var(--text-main); font-size: 0.75rem; line-height: 1.3; text-align: center; white-space: nowrap; }
 .shot-select-print-label { color: var(--text-muted); }
@@ -1591,6 +1628,13 @@ body.is-sorting { cursor: grabbing; }
     .auto-resize-textarea:focus { background: #2c2d27; }
     .text-color-floating-palette { border-color: #d5cfc2; background: rgba(36, 37, 31, 0.98); box-shadow: 5px 5px 0 #0b0c0a; }
     .text-color-swatch { border-color: rgba(240, 234, 220, 0.5); }
+    .shot-detail-select::placeholder { color: #777165; }
+    .shot-detail-select:hover, .shot-detail-select:focus,
+    .shot-detail-select[aria-expanded="true"] { background: #2c2d27; }
+    .shot-combobox-dropdown { border-color: #d5cfc2; background: rgba(36, 37, 31, 0.98); box-shadow: 4px 4px 0 rgba(0, 0, 0, 0.6); }
+    .shot-combobox-option:hover, .shot-combobox-option.is-active { background: #2c2d27; }
+    .shot-combobox-option.is-selected { color: #ef806d; }
+    .shot-combobox-option.is-custom { border-top-color: #777165; color: #aaa397; }
     .auth-card, .app-dialog { box-shadow: 7px 7px 0 #0b0c0a; }
     .user-avatar { box-shadow: 0 0 0 1px #d5cfc2; }
 }
@@ -1922,7 +1966,7 @@ html.is-mobile-view .edit-lock-banner { display: none !important; }
     .project-header .header-actions, .project-header .access-badge, .drag-handle, .delete-shot-btn,
     .scene-divider, .scene-divider-trigger, .image-placeholder, .image-hover-actions, .color-picker-wrapper,
     .dropdown-menu, .shot-lightbox, .mobile-scene-sheet-backdrop, .text-color-palette,
-    .text-color-floating-palette, .clipboard-toast, .multi-select-float-panel { display: none !important; }
+    .text-color-floating-palette, .shot-combobox-dropdown, .clipboard-toast, .multi-select-float-panel { display: none !important; }
 
     .print-page { position: relative; page-break-after: always; break-after: page; margin: 0; padding: 0; box-sizing: border-box; overflow: hidden; }
     .print-page:last-child { page-break-after: auto; break-after: auto; }
@@ -1991,7 +2035,7 @@ html.is-mobile-view .edit-lock-banner { display: none !important; }
     .auto-resize-textarea { height: auto !important; overflow: visible !important; }
     .print-text-block { white-space: pre-wrap; word-break: break-word; }
     .shot-select-row-print { gap: 0.14rem; padding: 0.2rem 0.35rem; }
-    .shot-select-row-print .shot-select-print-field { max-width: none; font-size: 0.64rem; line-height: 1.18; }
+    .shot-select-row-print .shot-select-print-field { max-width: none; font-size: 0.64rem; line-height: 1.18; white-space: normal; word-break: break-word; }
     .shot-select-row-print .shot-select-divider { height: 0.75rem; }
 
     /* Keep 4:3 cards on a 5x2 grid in 16:9 print */

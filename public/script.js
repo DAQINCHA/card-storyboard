@@ -78,6 +78,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     const multiSelectMoveList = el('div', 'multi-select-move-list');
     multiSelectPanel.append(multiSelectGroupBtn, multiSelectUngroupBtn, el('div', 'multi-select-divider'), multiSelectDeleteBtn, el('div', 'multi-select-divider'), el('div', 'multi-select-move-title', '批量移动到其他场'), multiSelectMoveList);
     const textColorPalette = el('div', 'text-color-floating-palette', '', { 'aria-hidden': 'true' });
+    const shotComboboxDropdown = el('div', 'shot-combobox-dropdown', '', { role: 'listbox', hidden: '' });
     const clipboardToast = el('div', 'clipboard-toast', '', { 'aria-live': 'polite', 'aria-atomic': 'true' });
     const shotLightbox = el('div', 'shot-lightbox', '', { id: 'shot-lightbox', 'aria-hidden': 'true' });
     shotLightbox.innerHTML = `<div class="shot-lightbox-topbar"><span class="shot-lightbox-shot-label"></span><span class="shot-lightbox-counter"></span><button type="button" class="shot-lightbox-close" aria-label="关闭大图">&times;</button></div><div class="shot-lightbox-stage"><button type="button" class="shot-lightbox-nav prev" aria-label="上一张">&lsaquo;</button><img class="shot-lightbox-image" src="" alt="参考图大图"><button type="button" class="shot-lightbox-nav next" aria-label="下一张">&rsaquo;</button></div><div class="shot-lightbox-infobar"><div class="shot-lightbox-tags"></div><div class="shot-lightbox-text"></div><div class="shot-lightbox-text is-note"></div></div>`;
@@ -90,7 +91,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     sceneSheetBackdrop.hidden = true;
     sceneSheetBackdrop.innerHTML = `<div class="mobile-scene-sheet" role="dialog" aria-modal="true" aria-label="场次快速跳转"><div class="mobile-scene-sheet-header"><h2>跳转到场次</h2><button type="button" class="mobile-scene-sheet-close" aria-label="关闭">&times;</button></div><div class="mobile-scene-sheet-list"></div></div>`;
     const sceneSheetList = sceneSheetBackdrop.querySelector('.mobile-scene-sheet-list');
-    document.body.append(printPages, multiSelectPanel, textColorPalette, clipboardToast, shotLightbox, sceneSheetBackdrop);
+    document.body.append(printPages, multiSelectPanel, textColorPalette, shotComboboxDropdown, clipboardToast, shotLightbox, sceneSheetBackdrop);
 
     const PRELOAD_HOME_CLASS = 'preload-view-home', PRELOAD_EDITOR_CLASS = 'preload-view-editor';
     const DEFAULT_NEW_PROJECT_SHOT_COUNT = 5;
@@ -262,6 +263,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         // 手机查看模式强制只读；桌面端有编辑权限即可编辑，走单卡占位锁
         const canEdit = Boolean(!isMobileView && currentCapabilities.canEdit && !isShareMode && !saveConflictActive);
         editorReadOnly = !canEdit;
+        if (editorReadOnly) closeShotCombobox();
         if (editorReadOnly && isMultiSelectMode) setMultiSelectMode(false);
         editorView.classList.toggle('is-readonly', editorReadOnly);
         rundownController.setReadOnly(editorReadOnly);
@@ -360,7 +362,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             shotNumber: card.querySelector('.shot-index')?.textContent?.trim() || '',
             tags: [
                 sceneLabel, checkedRadio?.value ? toChineseMoveLabel(checkedRadio.value) : '',
-                card.querySelector('.shot-size-select')?.value, card.querySelector('.camera-movement-select')?.value,
+                card.querySelector('.shot-size-select')?.value?.trim(), card.querySelector('.camera-movement-select')?.value?.trim(),
                 card.querySelector('.vfx-checkbox input[type="checkbox"]')?.checked ? 'VFX' : '', duration ? `${duration}s` : ''
             ].filter(Boolean),
             action: getEditablePlainText(card.querySelector('.text-action')).trim(),
@@ -604,6 +606,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     const closeAllColorPalettes = () => document.querySelectorAll('.scene-color-palette.show').forEach((p) => p.classList.remove('show'));
     function hideTextColorPalette() { textColorPalette.classList.remove('show'); textColorPalette.setAttribute('aria-hidden', 'true'); activeTextColorRange = activeTextColorField = null; }
     function showTextColorPaletteAt(clientX, clientY) {
+        closeShotCombobox();
         const nextX = Number.isFinite(clientX) ? clientX : (lastTextColorPointer?.x ?? window.innerWidth / 2);
         const nextY = Number.isFinite(clientY) ? clientY : (lastTextColorPointer?.y ?? window.innerHeight / 2);
         lastTextColorPointer = { x: nextX, y: nextY };
@@ -652,6 +655,106 @@ document.addEventListener('DOMContentLoaded', async () => {
         textColorPalette.appendChild(swatch);
     });
     textColorPalette.addEventListener('mousedown', (e) => { e.preventDefault(); e.stopPropagation(); });
+
+    let activeShotCombobox = null;
+    const getShotComboboxConfig = (input) => {
+        if (input?.classList?.contains('shot-size-select')) return { kind: 'size', label: '更改景别', options: SHOT_SIZE_OPTIONS };
+        if (input?.classList?.contains('camera-movement-select')) return { kind: 'movement', label: '更改运镜', options: CAMERA_MOVEMENT_OPTIONS };
+        return null;
+    };
+    function closeShotCombobox() {
+        activeShotCombobox?.input?.setAttribute('aria-expanded', 'false');
+        activeShotCombobox = null;
+        shotComboboxDropdown.hidden = true;
+        shotComboboxDropdown.replaceChildren();
+        shotComboboxDropdown.style.minWidth = '';
+        shotComboboxDropdown.style.left = '';
+        shotComboboxDropdown.style.top = '';
+    }
+    function renderShotComboboxOptions(query = '', showAll = false) {
+        if (!activeShotCombobox) return;
+        const { input, config } = activeShotCombobox;
+        const currentValue = input.value.trim();
+        const keyword = String(query || '').trim().toLowerCase();
+        const matched = showAll || !keyword
+            ? config.options
+            : config.options.filter((option) => option.toLowerCase().includes(keyword));
+        const items = matched.map((value) => {
+            const item = el('div', 'shot-combobox-option', value, { role: 'option' });
+            item.dataset.value = value;
+            if (value === currentValue) { item.classList.add('is-selected'); item.setAttribute('aria-selected', 'true'); }
+            return item;
+        });
+        if (currentValue && !config.options.includes(currentValue)) {
+            const custom = el('div', 'shot-combobox-option is-custom', `使用自定义“${currentValue}”`, { role: 'option' });
+            custom.dataset.value = currentValue;
+            items.push(custom);
+        }
+        activeShotCombobox.activeIndex = -1;
+        shotComboboxDropdown.replaceChildren(...items);
+        shotComboboxDropdown.scrollTop = 0;
+    }
+    function positionShotCombobox(input) {
+        const anchor = input.closest('.shot-select-field') || input;
+        const rect = anchor.getBoundingClientRect();
+        const minWidth = Math.max(rect.width, 108);
+        shotComboboxDropdown.style.minWidth = `${Math.round(minWidth)}px`;
+        const dropdownRect = shotComboboxDropdown.getBoundingClientRect();
+        const width = Math.max(dropdownRect.width, minWidth);
+        const height = dropdownRect.height;
+        const gap = 4, margin = 8;
+        let left = rect.left;
+        left = Math.max(margin, Math.min(left, Math.max(margin, window.innerWidth - width - margin)));
+        let top = rect.bottom + gap;
+        const spaceBelow = window.innerHeight - rect.bottom - gap - margin;
+        const spaceAbove = rect.top - gap - margin;
+        if (height > spaceBelow && height <= spaceAbove) top = rect.top - gap - height;
+        else top = Math.max(margin, Math.min(top, Math.max(margin, window.innerHeight - height - margin)));
+        shotComboboxDropdown.style.left = `${Math.round(left)}px`;
+        shotComboboxDropdown.style.top = `${Math.round(top)}px`;
+    }
+    function openShotCombobox(input, options = {}) {
+        if (!(input instanceof Element)) return;
+        const config = getShotComboboxConfig(input);
+        const card = input.closest('.shot-card');
+        if (!config || !card || editorReadOnly || input.disabled || isMultiSelectMode) { closeShotCombobox(); return; }
+        if (activeShotCombobox && activeShotCombobox.input !== input) closeShotCombobox();
+        activeShotCombobox = { input, card, config, activeIndex: -1 };
+        renderShotComboboxOptions(options.filter ? input.value : '', !options.filter);
+        shotComboboxDropdown.hidden = false;
+        input.setAttribute('aria-expanded', 'true');
+        positionShotCombobox(input);
+    }
+    function selectShotComboboxValue(value) {
+        if (!activeShotCombobox) return;
+        const { input, card, config } = activeShotCombobox;
+        input.value = String(value ?? '').trim();
+        syncShotCardDisplayState(card);
+        commitEditorChange(config.label);
+        closeShotCombobox();
+    }
+    function moveShotComboboxActive(delta) {
+        if (!activeShotCombobox) return;
+        const items = Array.from(shotComboboxDropdown.querySelectorAll('.shot-combobox-option'));
+        if (!items.length) return;
+        const current = activeShotCombobox.activeIndex;
+        const next = current < 0 ? (delta > 0 ? 0 : items.length - 1) : (current + delta + items.length) % items.length;
+        activeShotCombobox.activeIndex = next;
+        items.forEach((item, index) => item.classList.toggle('is-active', index === next));
+        const activeItem = items[next];
+        const itemTop = activeItem.offsetTop, itemBottom = itemTop + activeItem.offsetHeight;
+        const viewTop = shotComboboxDropdown.scrollTop, viewBottom = viewTop + shotComboboxDropdown.clientHeight;
+        if (itemTop < viewTop) shotComboboxDropdown.scrollTop = itemTop;
+        else if (itemBottom > viewBottom) shotComboboxDropdown.scrollTop = itemBottom - shotComboboxDropdown.clientHeight;
+    }
+    shotComboboxDropdown.addEventListener('mousedown', (event) => { event.preventDefault(); event.stopPropagation(); });
+    shotComboboxDropdown.addEventListener('click', (event) => {
+        const option = event.target instanceof Element ? event.target.closest('.shot-combobox-option') : null;
+        if (!option || !activeShotCombobox) return;
+        event.preventDefault();
+        event.stopPropagation();
+        selectShotComboboxValue(option.dataset.value || '');
+    });
 
     const isSceneDividerShot = (item) => Boolean(item && typeof item === 'object' && item.type === 'scene-divider');
     const normalizeSceneDividerLabel = (value) => (value || '').replace(/\s+/g, ' ').trim();
@@ -1140,7 +1243,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         return Boolean(card.querySelector('.shot-time-input')?.value?.trim() || card.dataset.legacyTimeRange
             || (preview && preview.style.display !== 'none' && preview.src)
             || Array.from(card.querySelectorAll('.text-action, .text-dialogue')).some((f) => getEditablePlainText(f).trim())
-            || Array.from(card.querySelectorAll('.shot-size-select, .camera-movement-select')).some((s) => s.value));
+            || Array.from(card.querySelectorAll('.shot-size-select, .camera-movement-select')).some((s) => s.value?.trim()));
     }
 
     function sanitizeShotDurationInput(value) {
@@ -1187,11 +1290,12 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (!card?.classList?.contains('shot-card')) return;
         const q = (sel) => card.querySelector(sel);
         const shotSizeSelect = q('.shot-size-select'), cameraMovementSelect = q('.camera-movement-select');
+        const shotSizeValue = (shotSizeSelect?.value || '').trim(), cameraMovementValue = (cameraMovementSelect?.value || '').trim();
         Object.assign(card.dataset, {
             hasTime: String(Boolean((q('.shot-time-input')?.value || '').trim())),
             hasVfx: String(Boolean(q('.vfx-checkbox input[type="checkbox"]')?.checked)),
-            hasSize: String(Boolean(shotSizeSelect?.value)),
-            hasMovement: String(Boolean(cameraMovementSelect?.value)),
+            hasSize: String(Boolean(shotSizeValue)),
+            hasMovement: String(Boolean(cameraMovementValue)),
             hasAction: String(Boolean(getEditablePlainText(q('.text-action')).trim())),
             hasDialogue: String(Boolean(getEditablePlainText(q('.text-dialogue')).trim()))
         });
@@ -1203,7 +1307,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (!paramsBar && details) details.prepend((paramsBar = el('div', 'shot-mobile-params', '', { 'aria-hidden': 'true' })));
         if (paramsBar) {
             const checkedVal = q('.shot-camera-move input[type="radio"]:checked')?.value;
-            const tags = [checkedVal ? toChineseMoveLabel(checkedVal) : '', shotSizeSelect?.value || '', cameraMovementSelect?.value || ''].filter(Boolean);
+            const tags = [checkedVal ? toChineseMoveLabel(checkedVal) : '', shotSizeValue, cameraMovementValue].filter(Boolean);
             paramsBar.replaceChildren(...tags.map((tag) => el('span', 'shot-mobile-param-tag', tag)));
         }
     }
@@ -1291,7 +1395,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     function setMultiSelectMode(enabled) {
         const nextEnabled = Boolean(enabled);
         if (isMultiSelectMode === nextEnabled) return refreshMultiSelectPanel();
-        if (nextEnabled && hoveredShotUnitId) setShotGroupHoverState(hoveredShotUnitId, false);
+        if (nextEnabled) { closeShotCombobox(); if (hoveredShotUnitId) setShotGroupHoverState(hoveredShotUnitId, false); }
         isMultiSelectMode = nextEnabled;
         storyboardGrid.classList.toggle('is-multi-select', isMultiSelectMode);
         if (storyboardSortable) storyboardSortable.option('disabled', isMultiSelectMode || editorReadOnly);
@@ -1483,8 +1587,8 @@ document.addEventListener('DOMContentLoaded', async () => {
             timeRange: (typeof shotTimeInput?.value === 'string' ? shotTimeInput.value.trim() : '') || card.dataset.legacyTimeRange || '',
             move: q('.shot-camera-move input[type="radio"]:checked')?.value || 'Static固定',
             action: getEditablePlainText(actionText),
-            shotSize: q('.shot-size-select')?.value || '',
-            cameraMovement: q('.camera-movement-select')?.value || '',
+            shotSize: (q('.shot-size-select')?.value || '').trim(),
+            cameraMovement: (q('.camera-movement-select')?.value || '').trim(),
             camera: card.dataset.legacyCamera || '',
             dialogue: getEditablePlainText(dialogueText),
             actionHtml: getEditableFieldHtml(actionText),
@@ -2207,7 +2311,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         const row = el('div', 'shot-select-row shot-select-row-print');
         [['景别', '.shot-size-select'], ['运镜', '.camera-movement-select']].forEach(([labelText, sel], idx) => {
             const field = el('div', 'shot-select-print-field');
-            field.append(el('span', 'shot-select-print-label', `${labelText}：`), el('span', 'shot-select-print-value', card.querySelector(sel)?.value || '—'));
+            const value = (card.querySelector(sel)?.value || '').trim();
+            field.append(el('span', 'shot-select-print-label', `${labelText}：`), el('span', 'shot-select-print-value', value || '—'));
             row.appendChild(field);
             if (idx === 0) row.appendChild(el('span', 'shot-select-divider', '', { 'aria-hidden': 'true' }));
         });
@@ -2829,6 +2934,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     function setCardControlsDisabled(card, disabled) {
         const ro = disabled || editorReadOnly;
+        if (ro && activeShotCombobox?.card === card) closeShotCombobox();
         card.querySelectorAll('[contenteditable]').forEach((n) => { n.setAttribute('contenteditable', ro ? 'false' : 'true'); n.setAttribute('aria-readonly', String(Boolean(ro))); });
         card.querySelectorAll('input, select, button').forEach((ctrl) => { if (!ctrl.closest('.card-remote-lock-badge')) ctrl.disabled = Boolean(ro); });
     }
@@ -2873,6 +2979,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             else { card.querySelector('.card-remote-lock-badge')?.remove(); setCardControlsDisabled(card, false); }
         });
         applyMetaLockToDom();
+        if (activeShotCombobox && (!activeShotCombobox.input.isConnected || activeShotCombobox.input.disabled || activeShotCombobox.card.classList.contains('is-remote-locked'))) closeShotCombobox();
     }
 
     function getCardLockInfo(target) {
@@ -3175,7 +3282,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     function resolveShotSelectValue(savedValue, legacyCameraText, allowedValues) {
         const saved = typeof savedValue === 'string' ? savedValue.trim() : '';
-        if (allowedValues.includes(saved)) return saved;
+        if (saved) return saved;
         const legacy = typeof legacyCameraText === 'string' ? legacyCameraText.trim() : '';
         return legacy ? ([...allowedValues].sort((a, b) => b.length - a.length).find((v) => legacy.includes(v)) || '') : '';
     }
@@ -3212,6 +3319,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         const willOpen = !palette.classList.contains('show');
         closeAllColorPalettes();
         if (!willOpen) return;
+        closeShotCombobox();
         const activeColor = normalizeSceneHeaderColor(wrapper.dataset.color || DEFAULT_SCENE_HEADER_COLOR);
         const options = getSharedSceneColorOptions();
         options.forEach((opt) => { opt.disabled = editorReadOnly; opt.classList.toggle('active', opt.dataset.color === activeColor); });
@@ -3219,7 +3327,44 @@ document.addEventListener('DOMContentLoaded', async () => {
         palette.classList.add('show');
     }
 
-    const GRID_CHANGE_COMMIT_LABELS = [['.vfx-checkbox input[type="checkbox"]', '切换 VFX'], ['.shot-size-select', '更改景别'], ['.camera-movement-select', '更改运镜']];
+    const GRID_CHANGE_COMMIT_LABELS = [['.vfx-checkbox input[type="checkbox"]', '切换 VFX']];
+    const SHOT_COMBOBOX_INPUT_SELECTOR = '.shot-size-select, .camera-movement-select';
+    storyboardGrid.addEventListener('focusin', (event) => {
+        const input = event.target instanceof Element ? event.target.closest(SHOT_COMBOBOX_INPUT_SELECTOR) : null;
+        if (input) openShotCombobox(input);
+    });
+    storyboardGrid.addEventListener('click', (event) => {
+        const input = event.target instanceof Element ? event.target.closest(SHOT_COMBOBOX_INPUT_SELECTOR) : null;
+        if (input) openShotCombobox(input);
+    });
+    storyboardGrid.addEventListener('keydown', (event) => {
+        const input = event.target instanceof Element ? event.target.closest(SHOT_COMBOBOX_INPUT_SELECTOR) : null;
+        if (!input) return;
+        if (event.key === 'Escape') {
+            if (!activeShotCombobox || activeShotCombobox.input !== input) return;
+            event.preventDefault(); event.stopPropagation();
+            closeShotCombobox();
+            return;
+        }
+        if (event.key === 'Tab') { closeShotCombobox(); return; }
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+            if (!activeShotCombobox || activeShotCombobox.input !== input) openShotCombobox(input);
+            if (!activeShotCombobox || activeShotCombobox.input !== input) return;
+            event.preventDefault();
+            moveShotComboboxActive(event.key === 'ArrowDown' ? 1 : -1);
+            return;
+        }
+        if (event.key === 'Enter') {
+            if (!activeShotCombobox || activeShotCombobox.input !== input) return;
+            if (event.isComposing || event.keyCode === 229) return;
+            event.preventDefault();
+            const items = shotComboboxDropdown.querySelectorAll('.shot-combobox-option');
+            const activeItem = activeShotCombobox.activeIndex >= 0 ? items[activeShotCombobox.activeIndex] : null;
+            if (activeItem) { selectShotComboboxValue(activeItem.dataset.value || ''); return; }
+            closeShotCombobox();
+            sealHistoryInput();
+        }
+    });
     storyboardGrid.addEventListener('dragstart', (e) => { if (e.target.closest?.('.shot-image-container')) e.preventDefault(); });
     storyboardGrid.addEventListener('mouseover', (e) => {
         const container = e.target.closest?.('.shot-image-container'), card = container?.closest('.shot-card');
@@ -3286,6 +3431,12 @@ document.addEventListener('DOMContentLoaded', async () => {
     storyboardGrid.addEventListener('input', (event) => {
         const target = event.target, card = target instanceof Element ? target.closest('.shot-card') : null;
         if (!card) return;
+        if (target.matches(SHOT_COMBOBOX_INPUT_SELECTOR)) {
+            const kind = target.classList.contains('shot-size-select') ? 'size' : 'movement';
+            openShotCombobox(target, { filter: true });
+            syncShotCardDisplayState(card);
+            return commitEditorChange(kind === 'size' ? '更改景别' : '更改运镜', { mergeKey: `shot-select:${getCardEditorKey(card)}:${kind}`, immediate: false });
+        }
         if (target.matches('.shot-time-input')) {
             delete card.dataset.legacyTimeRange;
             target.placeholder = '时长';
@@ -3309,6 +3460,15 @@ document.addEventListener('DOMContentLoaded', async () => {
     storyboardGrid.addEventListener('focusout', (event) => {
         const target = event.target;
         if (!(target instanceof Element)) return;
+        if (target.matches(SHOT_COMBOBOX_INPUT_SELECTOR)) {
+            const trimmed = target.value.trim();
+            if (trimmed !== target.value) {
+                target.value = trimmed;
+                syncShotCardDisplayState(target.closest('.shot-card'));
+            }
+            sealHistoryInput();
+            return closeShotCombobox();
+        }
         if (target.matches('.shot-time-input')) return sealHistoryInput();
         const field = target.closest('.auto-resize-textarea');
         if (!field) return;
@@ -3427,7 +3587,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         const target = event.target;
         if (!(target instanceof Element) || target.closest('.card-remote-lock-badge')) return;
         const inMeta = target === projectInput || target === aspectRatioSelect || Boolean(target.closest('#aspect-ratio-select'));
-        if (getActiveHistoryView() === 'editor' && activeLockItemKey.startsWith('card:') && !target.closest('.text-color-floating-palette')) {
+        if (getActiveHistoryView() === 'editor' && activeLockItemKey.startsWith('card:') && !target.closest('.text-color-floating-palette') && !target.closest('.shot-combobox-dropdown')) {
             const lockedCardId = normalizeCardId(activeLockItemKey.slice(5));
             const lockedCard = lockedCardId ? getStoryboardContentNodes().find((el) => normalizeCardId(el.dataset.cardId) === lockedCardId) : null;
             if (!lockedCard || !lockedCard.contains(target)) scheduleReleaseCard(activeLockItemKey);
@@ -3489,15 +3649,17 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
     addShotBtn.addEventListener('click', () => addShot(true));
     addDropdownToggle.addEventListener('click', (e) => {
-        e.stopPropagation(); closeAllColorPalettes();
+        e.stopPropagation(); closeAllColorPalettes(); closeShotCombobox();
         exportDropdownMenu.classList.remove('show'); exportDropdownToggle.setAttribute('aria-expanded', 'false');
         addDropdownMenu.classList.toggle('show');
     });
     exportDropdownToggle.addEventListener('click', (e) => {
-        e.stopPropagation(); closeAllColorPalettes(); addDropdownMenu.classList.remove('show');
+        e.stopPropagation(); closeAllColorPalettes(); closeShotCombobox(); addDropdownMenu.classList.remove('show');
         exportDropdownToggle.setAttribute('aria-expanded', String(exportDropdownMenu.classList.toggle('show')));
     });
     document.addEventListener('click', (event) => {
+        const target = event.target;
+        if (!(target instanceof Element) || (!target.closest('.shot-combobox-dropdown') && !target.closest(SHOT_COMBOBOX_INPUT_SELECTOR))) closeShotCombobox();
         if (event.target.closest('.color-picker-wrapper')) return;
         addDropdownMenu.classList.remove('show'); exportDropdownMenu.classList.remove('show');
         exportDropdownToggle.setAttribute('aria-expanded', 'false'); closeAllColorPalettes();
@@ -3513,6 +3675,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     async function navigateToHome(options = {}) {
         const { syncHistory = true, replaceHistory = false, flushSave = true } = options;
         if (isShareMode) return;
+        closeShotCombobox();
         if (flushSave && !await prepareToLeaveCurrentProject()) { switchToEditor({ syncHistory: true, replaceHistory: true }); return false; }
         resetProjectHistoryState(); await releaseProjectPresence(); teardownCollab();
         switchToHome({ syncHistory, replaceHistory }); await refreshProjects();
@@ -3555,17 +3718,22 @@ document.addEventListener('DOMContentLoaded', async () => {
         searchTimer = setTimeout(() => { searchTimer = null; refreshProjects(); }, 180);
     });
     window.addEventListener('beforeprint', () => {
+        closeShotCombobox();
         hideMultiSelectPanel();
         if (document.body.classList.contains('printing-rundown')) return;
         if (!isPrintLayoutReady) { buildPrintLayout(); pauseCollabForPrint(); }
     });
     window.addEventListener('afterprint', () => { clearPrintLayout(); restoreDocumentTitleAfterPrint(); resumeCollabAfterPrint(); });
-    window.addEventListener('resize', () => { scheduleSyncProjectHeaderWidth(false); scheduleSyncSceneHeaderInputByViewport(); scheduleSyncShotGroupFrames(); refreshMultiSelectPanel(); hideTextColorPalette(); });
+    window.addEventListener('resize', () => { scheduleSyncProjectHeaderWidth(false); scheduleSyncSceneHeaderInputByViewport(); scheduleSyncShotGroupFrames(); refreshMultiSelectPanel(); hideTextColorPalette(); closeShotCombobox(); });
     const heartbeatAfterPageResume = () => { if (!document.hidden) heartbeatProjectPresence(); };
     document.addEventListener('visibilitychange', heartbeatAfterPageResume);
     window.addEventListener('pageshow', heartbeatAfterPageResume);
     window.addEventListener('focus', heartbeatAfterPageResume);
     window.addEventListener('scroll', () => scheduleSyncSceneHeaderInputByViewport(), { passive: true });
+    document.addEventListener('scroll', (event) => {
+        if (event.target === shotComboboxDropdown) return;
+        closeShotCombobox();
+    }, true);
     document.fonts?.ready?.then(() => {
         if (!editorView.classList.contains('hidden')) { scheduleSyncProjectHeaderWidth(false); scheduleSyncSceneHeaderInputByViewport(); scheduleSyncShotGroupFrames(); }
     }).catch(() => {});
