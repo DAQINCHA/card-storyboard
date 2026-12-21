@@ -386,9 +386,8 @@ html.preload-view-editor #editor-view, html.preload-view-editor #editor-view.hid
 }
 .secondary-btn.history-icon-btn:disabled, .secondary-btn.history-icon-btn:disabled:hover { background: var(--card-bg); border-color: var(--text-main); box-shadow: none; }
 .multi-select-toggle-btn.is-active, .multi-select-toggle-btn.is-active:hover { background: var(--shot-card-shadow-color); border-color: var(--text-main); color: var(--text-main); }
-.home-icon-btn { width: var(--header-btn-height); padding: 0; justify-content: center; background: var(--home-action-green); border-color: var(--text-main); color: var(--text-main); }
+.home-icon-btn { width: var(--header-btn-height); padding: 0; justify-content: center; }
 .home-icon-btn svg { width: 18px; height: 18px; }
-.home-icon-btn:hover { background: var(--home-action-green-hover); border-color: var(--text-main); color: var(--text-main); }
 .history-btn-group { display: inline-flex; align-items: center; }
 .history-icon-btn { width: var(--header-btn-height); padding: 0; justify-content: center; }
 .history-btn-group .history-icon-btn:first-child { border-radius: var(--radius-md) 0 0 var(--radius-md); }
@@ -1551,8 +1550,6 @@ body.is-sorting { cursor: grabbing; }
 
     /* 按钮、下拉面板 & 分场线 */
     .secondary-btn { background: #24251f; border-color: #d5cfc2; }
-    .secondary-btn.home-icon-btn { background: var(--home-action-green); border-color: #d5cfc2; color: #f0eadc; }
-    .secondary-btn.home-icon-btn:hover { background: var(--home-action-green-hover); border-color: #f0eadc; color: #fffaf0; }
     .primary-btn { background: #f0eadc; border-color: #d5cfc2; color: #24251f; }
     .btn-right { border-left-color: rgba(255, 255, 255, 0.28); }
     .secondary-btn:hover { background: #34352e; border-color: #f0eadc; box-shadow: 2px 2px 0 #8f7130; }
